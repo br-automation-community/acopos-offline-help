@@ -21,6 +21,7 @@ content.
 - Opens drive help links from the parameter and error lists in a new browser tab
 - Includes help pages directly linked from parameter details or the original embedded help;
   further pages linked only from those newly included targets remain online links
+- Keeps links to the ACP10 reference manual online instead of embedding its pages
 - Opens parameter links from the local help in the parameter list; when a target is not included,
   opens a search for its name instead
 - Shows parameter details on hover over a parameter link; moving the pointer away closes the preview
@@ -124,16 +125,22 @@ For convenience, the PowerShell script creates a shortcut to the reference.
 
 ### ACOPOS Parameter list
 
-![acopos parameter list](https://github.com/hilch/acopos-parameter-list/blob/main/doc/acopos_parameter_list.png)
+![acopos parameter list](/doc/acopos_parameter_list.png)
+
+![quickinfo_parameters](/doc/quickinfo_parameters.png)
 
 ### ACOPOS Errors
 
-![acopos errors](https://github.com/hilch/acopos-parameter-list/blob/main/doc/acopos_errors.png)
+![acopos errors](/doc/acopos_errors.png)
 
 ### NC constants
 
 Select **NC constants** to search names, data types, values, and descriptions. Negative values
 are shown as signed hexadecimal numbers, for example `-1` as `-0x1`.
+
+![nc constants](/doc/ncconstants.png)
+
+![quickinfo_ncconstants](/doc/quickinfo_ncconstants.png)
 
 
 ## Exit codes
