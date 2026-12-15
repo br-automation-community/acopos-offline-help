@@ -22,6 +22,47 @@ else:
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
 class ParameterPreviewTests(unittest.TestCase):
+    def test_acp10_manual_link_opens_external_site(self):
+        browsers = [
+            Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        ]
+        browsers = [path for path in browsers if path.is_file()]
+        if not browsers:
+            self.skipTest("Edge or Chrome is not installed")
+        manual = "ncsoftware/acp10/ncaxis_controller.html"
+        for lang in ("EN", "DE"):
+            href = f"https://help.br-automation.com/#/{lang.lower()}/6/{manual}"
+            description = sanitize_and_enrich(
+                f'<a href="#/{lang.lower()}/6/{manual}">ACP10 manual</a>', {}, {},
+                Path("acopos_help"), Path("acopos_parameters.html"), {manual},
+            )
+            parameter = Parameter(1, "TEST", "Test", "UINT", "", "test.htm", description_html=description)
+            files = {"acopos_parameters.html": render_html([parameter], lang, "6").encode()}
+            with self.subTest(lang=lang), tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "reference.html"
+                output.write_text(render_offline_reference(files, lang), encoding="utf-8")
+                with sync_playwright() as playwright:
+                    for executable in browsers:
+                        with self.subTest(browser=executable.name):
+                            browser = playwright.chromium.launch(executable_path=str(executable), headless=True)
+                            try:
+                                context = browser.new_context()
+                                context.route("https://**/*", lambda route: route.fulfill(
+                                    status=200, content_type="text/html", body="<h1>External manual</h1>"
+                                ))
+                                page = context.new_page()
+                                page.goto(output.as_uri())
+                                frame = page.frame_locator("#viewer")
+                                frame.locator("#param-1 summary").click()
+                                with page.expect_popup() as popup_info:
+                                    frame.get_by_role("link", name="ACP10 manual").click()
+                                popup = popup_info.value
+                                popup.get_by_role("heading", name="External manual").wait_for()
+                                self.assertEqual(popup.url, href)
+                            finally:
+                                browser.close()
+
     def test_error_links_open_direct_help_and_parameter_offline(self):
         browsers = [
             Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
@@ -31,7 +72,7 @@ class ParameterPreviewTests(unittest.TestCase):
         if not browsers:
             self.skipTest("Edge or Chrome is not installed")
         error_path = "ncsoftware/acp10_errortext/html/1.htm"
-        help_path = "ncsoftware/acp10/hardware.html"
+        help_path = "ncsoftware/acp10sdc/hardware.html"
 
         class Client:
             workers = 1
@@ -357,7 +398,7 @@ class ParameterPreviewTests(unittest.TestCase):
         browsers = [path for path in browsers if path.is_file()]
         if not browsers:
             self.skipTest("Edge or Chrome is not installed")
-        path = "ncsoftware/acp10/ncaxis_controller.html"
+        path = "ncsoftware/acp10sdc/ncaxis_controller.html"
         description = sanitize_and_enrich(
             f'<p><a href="#/en/6/{path}#details">Controller</a></p>', {}, {},
             Path("acopos_help"), Path("acopos_parameters.html"), {path},

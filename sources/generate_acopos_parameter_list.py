@@ -28,6 +28,8 @@ LOG = logging.getLogger("acopos")
 API_URL = "https://help.br-automation.com/api/v1/content/path"
 HELP_ROOT = "https://help.br-automation.com/"
 PARAM_PREFIX = "ncsoftware/acp10_parameter/html/"
+ACP10_MANUAL_PREFIX = "ncsoftware/acp10/"
+ACP10_MANUAL_INDEX = "motion/reference_manual/acp10_index.html"
 LOCAL_HELP_PREFIXES = ("ncsoftware/acp10_drivefunctions/", "ncsoftware/acp10_errortext/")
 HELP_ROOT_PATHS = ("ncsoftware/acp10_drivefunctions/acopos_index.html", "ncsoftware/acp10_errortext/index.htm")
 ALLOWED_TAGS = {"p", "br", "b", "strong", "i", "em", "u", "sub", "sup", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "span", "div", "code", "pre", "h2", "h3", "h4", "img"}
@@ -296,6 +298,12 @@ def help_path_from_href(href: str) -> str | None:
     return unquote(match["path"]) if match else None
 
 
+def is_acp10_manual_path(path: str) -> bool:
+    """Identify ACP10 reference-manual pages that must remain online links."""
+    path = unquote(path).lower()
+    return path == ACP10_MANUAL_INDEX or path.startswith(ACP10_MANUAL_PREFIX)
+
+
 def parse_constants(source: str) -> dict[str, NcConstant]:
     """Parse NC constant definitions from an HTML page.
 
@@ -458,7 +466,7 @@ def local_help_href(path: str, local_help: Path | None, source_file: Path | None
         A relative URL for supported local-help sections, or None otherwise.
     """
     path = unquote(path)
-    if not local_help or not (path in (extra_paths or set()) or any(path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES)):
+    if not local_help or is_acp10_manual_path(path) or not (path in (extra_paths or set()) or any(path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES)):
         return None
     target = local_help / Path(path)
     return Path(__import__("os").path.relpath(target, source_file.parent if source_file else Path.cwd())).as_posix()
@@ -562,6 +570,8 @@ def parameter_help_paths(parameters: list[Parameter], param_ids: dict[str, int])
                 path = help_path_from_href(href)
                 if not path or path.startswith("/") or "\\" in path or normpath(path) != path:
                     continue
+                if is_acp10_manual_path(path):
+                    continue
                 if path.startswith(PARAM_PREFIX) and Path(path).name in param_ids:
                     continue
                 if not any(path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES):
@@ -583,7 +593,7 @@ def download_help_tree(client: HelpClient, output_dir: Path, issues: list[str] |
     """
     pages: dict[str, str] = {}
     issues = issues if issues is not None else []
-    pending = list(HELP_ROOT_PATHS) + sorted(extra_paths or ())
+    pending = list(HELP_ROOT_PATHS) + sorted(path for path in (extra_paths or ()) if not is_acp10_manual_path(path))
     if output_dir.exists():
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -630,6 +640,7 @@ def download_help_tree(client: HelpClient, output_dir: Path, issues: list[str] |
                         continue
                     linked_path = help_path_from_href(href)
                     if (not linked_path or linked_path.startswith("/") or "\\" in linked_path
+                            or is_acp10_manual_path(linked_path)
                             or normpath(linked_path) != linked_path or following_direct):
                         continue
                     if any(linked_path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES) and linked_path not in seen:

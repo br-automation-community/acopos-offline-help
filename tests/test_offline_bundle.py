@@ -103,8 +103,8 @@ class BundleTests(unittest.TestCase):
             self.assertIn("stop.", soup.select_one("#error-0")["data-description"])
 
     def test_generator_bundles_direct_help_and_keeps_failed_links_online(self):
-        destination = "ncsoftware/acp10/controller.html"
-        missing = "ncsoftware/acp10/missing.html"
+        destination = "ncsoftware/acp10sdc/controller.html"
+        missing = "ncsoftware/acp10sdc/missing.html"
         overview = ('<table class="nolines_tab"><tr><td>'
                     '<a href="#/en/6/ncsoftware/acp10_parameter/html/test.htm">1 - UINT - TEST: Test</a>'
                     '</td></tr></table>')
@@ -168,8 +168,8 @@ class BundleTests(unittest.TestCase):
                 os.chdir(previous_directory)
 
     def test_parameter_help_paths_and_downloaded_link_rewriting(self):
-        destination = "ncsoftware/acp10/ncaxis_controller.html"
-        missing = "ncsoftware/acp10/ncaxis_missing.html"
+        destination = "ncsoftware/acp10sdc/controller.html"
+        missing = "ncsoftware/acp10sdc/missing.html"
         fragment = (
             f'<a href="#/en/6/{destination}#details">Controller</a>'
             f'<a href="#/en/6/{missing}">Missing</a>'
@@ -186,12 +186,59 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(links[1]["href"], f"https://help.br-automation.com/#/en/6/{missing}")
         self.assertEqual(links[2]["href"], "#param-334")
 
+    def test_acp10_manual_links_stay_online_in_parameters_and_help(self):
+        manual = "ncsoftware/acp10/ncaxis_controller.html"
+        index = "motion/reference_manual/acp10_index.html"
+        local = "ncsoftware/acp10sdc/controller.html"
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang), tempfile.TemporaryDirectory() as temp:
+                fragment = (
+                    f'<a href="#/{lang}/6/{manual}#details">Manual</a>'
+                    f'<a href="#/{lang}/6/{index}">Index</a>'
+                    f'<a href="#/{lang}/6/{local}">Local</a>'
+                    f'<a href="#/{lang}/6/ncsoftware/acp10_parameter/html/test.htm">Parameter</a>'
+                    f'<a href="https://help.br-automation.com/{lang}/6/{index}">Direct index</a>'
+                )
+                parameter = Parameter(1, "TEST", "Test", "UINT", "", "test.htm", description_html=fragment)
+                self.assertEqual(parameter_help_paths([parameter], {"test.htm": 1}), {local})
+                links = BeautifulSoup(
+                    sanitize_and_enrich(fragment, {}, {"test.htm": 1}, Path("acopos_help"),
+                                        Path("acopos_parameters.html"), {manual, index, local}),
+                    "lxml",
+                ).select("a")
+                self.assertEqual(links[0]["href"], f"https://help.br-automation.com/#/{lang}/6/{manual}#details")
+                self.assertEqual(links[1]["href"], f"https://help.br-automation.com/#/{lang}/6/{index}")
+                self.assertEqual(links[2]["href"], "acopos_help/" + local)
+                self.assertEqual(links[3]["href"], "#param-1")
+                self.assertEqual(links[4]["href"], f"https://help.br-automation.com/{lang}/6/{index}")
+
+                class Client:
+                    workers = 1
+
+                    def __init__(self):
+                        self.paths = []
+
+                    def get(self, path):
+                        self.paths.append(path)
+                        return fragment if path == HELP_ROOT_PATHS[0] else "<html></html>"
+
+                client = Client()
+                root = download_help_tree(client, Path(temp) / "help", [], {manual, index})
+                self.assertNotIn(manual, client.paths)
+                self.assertNotIn(index, client.paths)
+                self.assertIn(local, client.paths)
+                help_links = BeautifulSoup((root / HELP_ROOT_PATHS[0]).read_text(encoding="utf-8"), "lxml").select("a")
+                self.assertEqual(help_links[0]["href"], f"https://help.br-automation.com/#/{lang}/6/{manual}#details")
+                self.assertEqual(help_links[1]["href"], f"https://help.br-automation.com/#/{lang}/6/{index}")
+                self.assertTrue(help_links[2]["href"].endswith("acp10sdc/controller.html"))
+                self.assertEqual(help_links[4]["href"], f"https://help.br-automation.com/{lang}/6/{index}")
+
     def test_direct_help_targets_are_embedded_without_recursive_traversal(self):
-        first = "ncsoftware/acp10/first.html"
-        second = "ncsoftware/acp10/second.html"
-        outside = "ncsoftware/acp10/outside.html"
-        further = "ncsoftware/acp10/further.html"
-        missing = "ncsoftware/acp10/missing.html"
+        first = "ncsoftware/acp10sdc/first.html"
+        second = "ncsoftware/acp10sdc/second.html"
+        outside = "ncsoftware/acp10sdc/outside.html"
+        further = "ncsoftware/acp10sdc/further.html"
+        missing = "ncsoftware/acp10sdc/missing.html"
 
         class Client(HelpClient):
             workers = 1

@@ -155,6 +155,8 @@ parameter text, but remain searchable in the parameter list.
   and embedded with their resources. Links to these pages open locally when the download succeeded;
   otherwise they remain online links and the download failure is reported. Pages linked only from
   the newly included targets are not recursively downloaded.
+- Links to the ACP10 reference manual (`motion/reference_manual/acp10_index.html` and
+  `ncsoftware/acp10/…`) remain online and those pages are not downloaded.
 - Hovering over an internal parameter link shows its details in a preview that closes when the
   pointer leaves it. For search links, the preview lists matching parameters instead.
 - All remaining Automation Help routes continue to point to the original help site using their
