@@ -2,9 +2,9 @@
 
 # ACOPOS Parameter List
 
-Builds an offline ACOPOS reference from the B&R Automation Help: self-contained, searchable HTML
-parameter and error lists, plus local copies of the "ACOPOS drive functions" and "ACOPOS Error
-Texts" sections. API responses are cached locally by default to speed up repeated runs.
+Builds an offline ACOPOS reference from the B&R Automation Help: one self-contained HTML file
+containing searchable parameter and error lists and local copies of the "ACOPOS drive functions"
+and "ACOPOS Error Texts" sections. API responses are cached locally by default.
 
 The online help spreads the information across more than 1000 individual pages, is only usable
 while online, and shows NC constants without their numeric values. This tool collects and enriches
@@ -15,10 +15,19 @@ content.
 
 - Downloads the parameter overview, all parameter detail pages, and the NC constants via the
   Automation Help content API
-- Resolves NC constants to their numeric values directly in the text
+- Shows an NC constant's decimal value, hexadecimal value, and meaning in a hover or keyboard-focus
+  preview wherever it appears in the offline content
 - Cross-links parameters and rewrites help links to the local copy
+- Opens drive help links from the parameter and error lists in a new browser tab
+- Includes help pages directly linked from parameter details or the original embedded help;
+  further pages linked only from those newly included targets remain online links
+- Opens parameter links from the local help in the parameter list; when a target is not included,
+  opens a search for its name instead
+- Shows parameter details on hover over a parameter link; moving the pointer away closes the preview
 - Client-side search plus filters for data type and access mode
-- A separate searchable error list, filterable by error number, error text, severity, and description
+- A searchable NC constants table with decimal and hexadecimal values
+- A separate searchable error list with full descriptions, reactions, and remedies displayed inline;
+  filterable by error number, error text, severity, and detail content
 - Local response cache keyed by language, help version, and content path so repeated runs are fast
 
 ## Requirements
@@ -34,7 +43,7 @@ content.
 
 The script creates the virtual environment `.venv` if it does not exist yet, installs the
 dependencies from `requirements.txt`, and then runs the generator from the project directory.
-After the HTML files are generated, it creates or updates desktop shortcuts for both lists.
+After the HTML file is generated, it creates or updates a desktop shortcut for the reference.
 Additional arguments are forwarded to the Python script:
 
 ```powershell
@@ -62,14 +71,12 @@ python generate_acopos_parameter_list.py
 
 | Option | Default | Description |
 |---|---|---|
-| `-o`, `--output` | `acopos_parameters.html` | Path of the generated HTML file |
-| `--errors-output` | `acopos_errors.html` | Path of the generated error-list HTML file |
+| `-o`, `--output` | `build/acopos_reference.html` (`build/acopos_reference_de.html` for German) | Path of the generated HTML file |
 | `--lang` | `EN` | Help language |
 | `--version` | `6` | Automation Help version |
 | `--workers` | `8` | Number of parallel downloads |
 | `--delay` | `0.1` | Delay in seconds between requests |
 | `--cache-dir` | `.cache` | Directory for the response cache |
-| `--help-dir` | `acopos_help` | Target directory for the local help copy |
 | `--no-cache` | off | Disable the cache |
 | `--refresh` | off | Ignore cached entries and download again |
 | `--limit` | – | Process only the first N parameters (useful for testing) |
@@ -88,16 +95,32 @@ cached responses are reused to reduce network requests and speed up generation.
 
 ## Output
 
-- `acopos_parameters.html` – standalone searchable parameter list
-- `acopos_errors.html` – standalone searchable error list
-- `acopos_help/` – local copy of the referenced help pages including CSS, JS, and images
+- `build/acopos_reference.html` – searchable parameter and error lists and local help in one file
+- `build/acopos_reference_de.html` – default output when `--lang DE` is selected
 - `.cache/` – cached API responses
+
+Open the HTML file directly in a current version of Microsoft Edge or Google Chrome. No server
+or additional files are required for the embedded content. Missing downloads are reported during
+generation and via the warning icon in the reference; links outside the included sections still require
+internet access. The generator uses temporary storage for help files and does not remove existing
+copies in `build/acopos_help/`.
+Missing archive resources detected while browsing are logged to the browser console rather than
+displayed in the page; missing pages and other errors remain visible.
+Embedded forms, frames, and dynamically loaded resources are not supported by the offline viewer.
+
+## Internal tests
+
+Run the tests from the project directory:
+
+```powershell
+python -m unittest discover -s tests
+```
+
+The browser tests additionally require Playwright and a local Edge or Chrome installation.
 
 ## Usage
 
-For convenience, the PowerShell script creates shortcuts to the two HTML files it generates:
-
-![desktop_links](https://github.com/hilch/acopos-parameter-list/blob/main/doc/desktop_links.png)
+For convenience, the PowerShell script creates a shortcut to the reference.
 
 ### ACOPOS Parameter list
 
@@ -106,6 +129,11 @@ For convenience, the PowerShell script creates shortcuts to the two HTML files i
 ### ACOPOS Errors
 
 ![acopos errors](https://github.com/hilch/acopos-parameter-list/blob/main/doc/acopos_errors.png)
+
+### NC constants
+
+Select **NC constants** to search names, data types, values, and descriptions. Negative values
+are shown as signed hexadecimal numbers, for example `-1` as `-0x1`.
 
 
 ## Exit codes

@@ -6,7 +6,7 @@
     Creates the virtual environment (.venv) including the dependencies from
     requirements.txt if it does not exist yet, and then starts the Python
     script. Any additional arguments are forwarded to the Python script. After
-    generation, shortcuts to both HTML files are created on the user's desktop.
+    generation, a shortcut to the HTML reference is created on the user's desktop.
 
 .EXAMPLE
     .\run_acopos_parameter_list.ps1
@@ -24,7 +24,7 @@ $root = $PSScriptRoot
 $venvPath = Join-Path $root '.venv'
 $venvPython = Join-Path $venvPath 'Scripts\python.exe'
 $requirements = Join-Path $root 'requirements.txt'
-$script = Join-Path $root 'generate_acopos_parameter_list.py'
+$script = Join-Path $root 'sources\generate_acopos_parameter_list.py'
 
 function Get-BasePython {
     foreach ($candidate in @('py', 'python3', 'python')) {
@@ -91,9 +91,30 @@ finally {
 if ($generatorExitCode -ne 1) {
     $shell = $null
     try {
+        $outputPath = $null
+        $language = 'EN'
+        for ($i = 0; $i -lt $ScriptArgs.Count; $i++) {
+            if ($ScriptArgs[$i] -match '^--l(?:a(?:n(?:g)?)?)$' -and $i + 1 -lt $ScriptArgs.Count) {
+                $language = $ScriptArgs[++$i]
+            }
+            elseif ($ScriptArgs[$i] -match '^--l(?:a(?:n(?:g)?)?)=(.*)$') {
+                $language = $Matches[1]
+            }
+            elseif (($ScriptArgs[$i] -eq '-o' -or $ScriptArgs[$i] -match '^--o(?:u(?:t(?:p(?:u(?:t)?)?)?)?)?$') -and $i + 1 -lt $ScriptArgs.Count) {
+                $outputPath = $ScriptArgs[++$i]
+            }
+            elseif ($ScriptArgs[$i] -match '^--o(?:u(?:t(?:p(?:u(?:t)?)?)?)?)?=(.*)$' -or $ScriptArgs[$i] -match '^-o(.+)$') {
+                $outputPath = $Matches[1]
+            }
+        }
+        if ($null -eq $outputPath) {
+            $outputPath = if ($language -ieq 'DE') { 'build\acopos_reference_de.html' } else { 'build\acopos_reference.html' }
+        }
+        if (-not [IO.Path]::IsPathRooted($outputPath)) {
+            $outputPath = Join-Path $root $outputPath
+        }
         $shell = New-Object -ComObject WScript.Shell
-        New-DesktopShortcut $shell (Join-Path $root 'acopos_parameters.html') 'ACOPOS Parameter List.lnk'
-        New-DesktopShortcut $shell (Join-Path $root 'acopos_errors.html') 'ACOPOS Error List.lnk'
+        New-DesktopShortcut $shell $outputPath 'ACOPOS Reference.lnk'
     }
     catch {
         Write-Warning "Could not create desktop shortcuts: $($_.Exception.Message)"

@@ -9,18 +9,20 @@ import json
 import logging
 import re
 import shutil
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from posixpath import normpath
+from posixpath import dirname, join, normpath, relpath
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup, NavigableString, Tag
+from offline_bundle import render_offline_reference
 
 LOG = logging.getLogger("acopos")
 API_URL = "https://help.br-automation.com/api/v1/content/path"
@@ -33,6 +35,8 @@ ALLOWED_ATTRS = {"href", "title", "class", "colspan", "rowspan", "src", "alt"}
 FIELD_LABELS = re.compile(r"\s*:\s*$")
 NC_TOKEN = re.compile(r"\bnc[A-Z0-9_]+\b")
 HELP_ROUTE = re.compile(r"#/[^/]+/[^/]+/(?P<path>[^?#]+)")
+CSS_URL = re.compile(r"""url\(\s*['"]?([^)'"]+)['"]?\s*\)""", re.IGNORECASE)
+CSS_IMPORT = re.compile(r"""@import\s+['"]([^'"]+)['"]""", re.IGNORECASE)
 
 
 class IdleDotHandler(logging.StreamHandler):
@@ -128,6 +132,8 @@ class ErrorEntry:
     text: str
     severity: str
     description: str
+    details_html: str = ""
+    source_path: str = ""
 
 
 class HelpClient:
@@ -291,7 +297,7 @@ def help_path_from_href(href: str) -> str | None:
 
 
 def parse_constants(source: str) -> dict[str, NcConstant]:
-    """Parse numeric NC constant definitions from an HTML page.
+    """Parse NC constant definitions from an HTML page.
 
     Args:
         source: HTML source containing the constants table.
@@ -307,9 +313,13 @@ def parse_constants(source: str) -> dict[str, NcConstant]:
             continue
         name = text_of(cells[0])
         value = text_of(cells[2])
-        if not name.startswith("nc") or not re.fullmatch(r"(?:0x[0-9a-fA-F]+|-?\d+)", value):
+        if not name.startswith("nc"):
             continue
-        decimal = int(value, 16) if value.lower().startswith("0x") else int(value)
+        if re.fullmatch(r"(?:0[xX][0-9a-fA-F]+|-?\d+)", value):
+            decimal = int(value, 16) if value.lower().startswith("0x") else int(value)
+        else:
+            decimal = None
+            LOG.warning("Constant %s has a non-numeric value: %s", name, value)
         constant = NcConstant(name, text_of(cells[1]), value, decimal, text_of(cells[3]))
         old = constants.get(name)
         if old and old.raw_value != value:
@@ -407,7 +417,7 @@ def parse_error_pages(help_dir: Path) -> list[ErrorEntry]:
             continue
         heading = soup.find("h1")
         match = re.fullmatch(r"\s*(?P<code>-?\d+)\s*\[(?P<number>-?\d+)\]\s*:\s*(?P<text>.+?)\s*", text_of(heading) if isinstance(heading, Tag) else "")
-        if not match:
+        if not match or not isinstance(heading, Tag):
             LOG.warning("Error page heading not recognized: %s", page)
             continue
         severity = ""
@@ -423,23 +433,32 @@ def parse_error_pages(help_dir: Path) -> list[ErrorEntry]:
             siblings = section_heading.find_next_siblings()
             description = " ".join(text_of(node) for node in siblings if isinstance(node, Tag) and node.name not in {"h2", "h3", "h4"})
             break
-        errors.append(ErrorEntry(match["code"], match["number"], match["text"], severity, description))
+        content = "".join(
+            str(node) for node in heading.find_next_siblings()
+            if isinstance(node, Tag) and node.name not in {"script", "style", "link", "meta", "title"}
+        )
+        details_html = sanitize_and_enrich(content, {}, {}, allow_relative_images=True)
+        errors.append(ErrorEntry(
+            match["code"], match["number"], match["text"], severity, description,
+            details_html, page.relative_to(help_dir).as_posix(),
+        ))
     return sorted(errors, key=lambda error: int(error.number))
 
 
-def local_help_href(path: str, local_help: Path | None, source_file: Path | None) -> str | None:
+def local_help_href(path: str, local_help: Path | None, source_file: Path | None, extra_paths: set[str] | None = None) -> str | None:
     """Build a relative link to a page in the downloaded local-help tree.
 
     Args:
         path: Help content path to link to.
         local_help: Root directory of the local help tree, if available.
         source_file: File containing the link, used to calculate its relative path.
+        extra_paths: Additional help pages known to be available locally.
 
     Returns:
         A relative URL for supported local-help sections, or None otherwise.
     """
     path = unquote(path)
-    if not local_help or not any(path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES):
+    if not local_help or not (path in (extra_paths or set()) or any(path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES)):
         return None
     target = local_help / Path(path)
     return Path(__import__("os").path.relpath(target, source_file.parent if source_file else Path.cwd())).as_posix()
@@ -466,18 +485,20 @@ def normalize_local_relative_href(href: str) -> str:
     return href
 
 
-def sanitize_and_enrich(fragment: str, constants: dict[str, NcConstant], param_ids: dict[str, int], local_help: Path | None = None, source_file: Path | None = None) -> str:
-    """Sanitize an HTML fragment and enrich its links and NC constants.
+def sanitize_and_enrich(fragment: str, constants: dict[str, NcConstant], param_ids: dict[str, int], local_help: Path | None = None, source_file: Path | None = None, extra_paths: set[str] | None = None, *, allow_relative_images: bool = False) -> str:
+    """Sanitize an HTML fragment, rewrite links, and check NC constants.
 
     Args:
         fragment: Source HTML fragment to clean and rewrite.
-        constants: Known NC constants used to add numeric values.
+        constants: Known NC constants used to report unrecognized names.
         param_ids: Parameter page filenames mapped to parameter IDs.
         local_help: Optional root directory for local help links.
         source_file: Optional output file used to calculate relative help links.
+        extra_paths: Additional help pages successfully downloaded for this output.
+        allow_relative_images: Keep local image paths for later rewriting.
 
     Returns:
-        Sanitized HTML with supported links rewritten and known constants enriched.
+        Sanitized HTML with supported links rewritten.
     """
     soup = BeautifulSoup(fragment or "", "lxml")
     unknown: set[str] = set()
@@ -498,7 +519,9 @@ def sanitize_and_enrich(fragment: str, constants: dict[str, NcConstant], param_i
                 match = re.search(r"acp10_parameter/html/([^/?#]+)", help_path)
                 if match and match.group(1) in param_ids:
                     node["href"] = f"#param-{param_ids[match.group(1)]}"
-                elif (local_href := local_help_href(help_path, local_help, source_file)):
+                elif (local_href := local_help_href(help_path, local_help, source_file, extra_paths)):
+                    if href.count("#") > 1:
+                        local_href += "#" + href.split("#", 2)[-1]
                     node["href"] = local_href
                 else:
                     node["href"] = urljoin(HELP_ROOT, href)
@@ -506,27 +529,17 @@ def sanitize_and_enrich(fragment: str, constants: dict[str, NcConstant], param_i
                     node["rel"] = "noopener noreferrer"
             elif href.startswith("https://buronlinehelpprod.blob.core.windows.net"):
                 del node.attrs["href"]
-        if node.get("src") and not str(node["src"]).startswith("https:"):
-            del node.attrs["src"]
-    names = sorted(constants, key=len, reverse=True)
-    if names:
-        token_pattern = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in names) + r")\b")
+        if node.get("src"):
+            src = str(node["src"])
+            parsed_src = urlparse(src)
+            relative = allow_relative_images and not parsed_src.scheme and not parsed_src.netloc and not src.startswith(("/", "\\"))
+            if not src.startswith("https:") and not relative:
+                del node.attrs["src"]
+    if constants:
         for text_node in list(soup.find_all(string=True)):
             if not isinstance(text_node, NavigableString) or text_node.parent.name in {"script", "style"} or "nc-const-value" in text_node.parent.get("class", []):
                 continue
             text = str(text_node)
-            parts: list[str] = []
-            position = 0
-            for match in token_pattern.finditer(text):
-                parts.append(text[position:match.start()])
-                constant = constants[match.group()]
-                shown = f" ({constant.raw_value} / {constant.decimal})" if constant.raw_value.lower().startswith("0x") else f" ({constant.decimal})"
-                parts.append(f'<span class="nc-const-value" title="{html_lib.escape(constant.description, quote=True)}">{match.group()}{shown}</span>')
-                position = match.end()
-            if parts:
-                parts.append(text[position:])
-                replacement = BeautifulSoup("".join(parts), "lxml")
-                text_node.replace_with(*replacement.body.contents)
             for unknown_name in NC_TOKEN.findall(text):
                 if unknown_name not in constants:
                     unknown.add(unknown_name)
@@ -536,26 +549,66 @@ def sanitize_and_enrich(fragment: str, constants: dict[str, NcConstant], param_i
     return "".join(str(x) for x in (body.contents if body else soup.contents))
 
 
-def download_help_tree(client: HelpClient, output_dir: Path) -> Path:
+def parameter_help_paths(parameters: list[Parameter], param_ids: dict[str, int]) -> set[str]:
+    """Find additional Automation Help pages directly referenced by parameter details."""
+    paths: set[str] = set()
+    for parameter in parameters:
+        for fragment in (*parameter.fields.values(), parameter.description_html):
+            for link in BeautifulSoup(fragment, "lxml").select("a[href]"):
+                href = str(link["href"])
+                parsed = urlparse(href)
+                if parsed.scheme not in ("", "https") or parsed.netloc not in ("", "help.br-automation.com"):
+                    continue
+                path = help_path_from_href(href)
+                if not path or path.startswith("/") or "\\" in path or normpath(path) != path:
+                    continue
+                if path.startswith(PARAM_PREFIX) and Path(path).name in param_ids:
+                    continue
+                if not any(path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES):
+                    paths.add(path)
+    return paths
+
+
+def download_help_tree(client: HelpClient, output_dir: Path, issues: list[str] | None = None, extra_paths: set[str] | None = None) -> Path:
     """Download the selected help sections, linked pages, and referenced assets.
 
     Args:
         client: Client configured for the requested language and version.
         output_dir: Destination directory; any existing directory is removed first.
+        issues: Optional list collecting download failures.
+        extra_paths: Additional pages directly referenced by parameter details.
 
     Returns:
         The output directory containing the downloaded local help tree.
     """
     pages: dict[str, str] = {}
-    pending = list(HELP_ROOT_PATHS)
+    issues = issues if issues is not None else []
+    pending = list(HELP_ROOT_PATHS) + sorted(extra_paths or ())
     if output_dir.exists():
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     assets: dict[str, Path] = {}
     seen: set[str] = set()
-    # Follow links within the selected help sections until no unseen pages remain.
-    while pending:
-        batch = [path for path in pending if path not in seen]
+    direct_paths: set[str] = set()
+
+    def add_asset(raw_url: str, base_url: str) -> None:
+        if raw_url.startswith(("#", "data:")):
+            return
+        asset_url = urljoin(base_url, raw_url)
+        if asset_url.startswith("https://"):
+            assets.setdefault(asset_url, Path("assets") / Path(unquote(asset_url.split("/", 3)[-1])))
+
+    def add_css_assets(css: str, base_url: str) -> None:
+        for css_url in CSS_URL.findall(css) + CSS_IMPORT.findall(css):
+            add_asset(css_url, base_url)
+
+    # Traverse the selected sections first, then include their direct outside targets.
+    following_direct = False
+    while pending or (direct_paths - seen and not following_direct):
+        if not pending:
+            pending = sorted(direct_paths - seen)
+            following_direct = True
+        batch = list(dict.fromkeys(path for path in pending if path not in seen))
         pending.clear()
         seen.update(batch)
         with ThreadPoolExecutor(max_workers=getattr(client, "workers", 8)) as pool:
@@ -566,23 +619,37 @@ def download_help_tree(client: HelpClient, output_dir: Path) -> Path:
                     source = future.result()
                 except Exception as exc:
                     LOG.warning("Help page could not be loaded %s: %s", path, exc)
+                    issues.append(f"Help page could not be loaded: {path}")
                     continue
                 pages[path] = source
                 soup = BeautifulSoup(source, "lxml")
                 for link in soup.select("a[href]"):
                     href = str(link["href"])
+                    parsed = urlparse(href)
+                    if parsed.scheme not in ("", "https") or parsed.netloc not in ("", "help.br-automation.com"):
+                        continue
                     linked_path = help_path_from_href(href)
-                    if linked_path and any(linked_path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES) and linked_path not in seen:
+                    if (not linked_path or linked_path.startswith("/") or "\\" in linked_path
+                            or normpath(linked_path) != linked_path or following_direct):
+                        continue
+                    if any(linked_path.startswith(prefix) for prefix in LOCAL_HELP_PREFIXES) and linked_path not in seen:
                         pending.append(linked_path)
+                    elif not linked_path.startswith(PARAM_PREFIX):
+                        direct_paths.add(linked_path)
                 for element in soup.find_all(["link", "script", "img"]):
                     raw_url = element.get("href") or element.get("src")
                     if not raw_url:
                         continue
-                    asset_url = urljoin(HELP_ROOT, str(raw_url))
-                    if asset_url.startswith("https://"):
-                        asset_path = Path("assets") / Path(unquote(asset_url.split("/", 3)[-1]))
-                        assets[asset_url] = asset_path
-    for asset_url, relative_path in assets.items():
+                    add_asset(str(raw_url), HELP_ROOT)
+                for style in soup.select("style"):
+                    add_css_assets(style.get_text(), HELP_ROOT)
+                for styled in soup.select("[style]"):
+                    add_css_assets(str(styled["style"]), HELP_ROOT)
+    processed_assets: set[str] = set()
+    while remaining := [url for url in assets if url not in processed_assets]:
+        asset_url = remaining[0]
+        processed_assets.add(asset_url)
+        relative_path = assets[asset_url]
         destination = output_dir / relative_path
         if not destination.exists():
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -590,6 +657,11 @@ def download_help_tree(client: HelpClient, output_dir: Path) -> Path:
                 destination.write_bytes(client.get_asset(asset_url))
             except Exception as exc:
                 LOG.warning("Asset could not be loaded %s: %s", asset_url, exc)
+                issues.append(f"Asset could not be loaded: {asset_url}")
+                continue
+        if destination.suffix.lower() == ".css":
+            add_css_assets(destination.read_text(encoding="utf-8", errors="replace"), asset_url)
+    downloaded_paths = set(pages)
     for path, source in pages.items():
         soup = BeautifulSoup(source, "lxml")
         current_file = output_dir / Path(path)
@@ -598,12 +670,14 @@ def download_help_tree(client: HelpClient, output_dir: Path) -> Path:
             normalized = normalize_local_relative_href(href)
             if normalized != href:
                 target = output_dir / normalized
-                if target.exists():
-                    node["href"] = Path(__import__("os").path.relpath(target, current_file.parent)).as_posix()
+                if normalized in pages or target.exists():
+                    suffix = "#" + href.split("#", 1)[1] if "#" in href else ""
+                    node["href"] = Path(__import__("os").path.relpath(target, current_file.parent)).as_posix() + suffix
                 else:
                     del node["href"]
+                    issues.append(f"Help link target missing: {current_file.relative_to(output_dir)} -> {href}")
             elif (target_path := help_path_from_href(href)):
-                local_href = local_help_href(target_path, output_dir, current_file)
+                local_href = local_help_href(target_path, output_dir, current_file, downloaded_paths)
                 if local_href:
                     suffix = ("#" + href.split("#", 2)[-1]) if href.count("#") > 1 else ""
                     node["href"] = local_href + suffix
@@ -637,10 +711,12 @@ def download_help_tree(client: HelpClient, output_dir: Path) -> Path:
             if href.startswith("#"):
                 if href != "#" and href[1:] not in anchors:
                     del node["href"]
+                    issues.append(f"Help fragment missing: {current_file.relative_to(output_dir)} -> {href}")
                     changed = True
                 continue
             if not (current_file.parent / parsed.path).resolve().exists():
                 del node["href"]
+                issues.append(f"Help link target missing: {current_file.relative_to(output_dir)} -> {href}")
                 changed = True
         if changed:
             current_file.write_text(str(soup), encoding="utf-8")
@@ -648,13 +724,14 @@ def download_help_tree(client: HelpClient, output_dir: Path) -> Path:
     return output_dir
 
 
-def render_html(parameters: list[Parameter], lang: str, version: str) -> str:
+def render_html(parameters: list[Parameter], lang: str, version: str, constants: dict[str, NcConstant] | None = None) -> str:
     """Render parameter data as a standalone searchable HTML document.
 
     Args:
         parameters: Parameters to include in the document.
         lang: Language code associated with the source help content.
         version: Help documentation version to display in the document.
+        constants: Constants whose numeric values should remain searchable.
 
     Returns:
         Complete HTML document with embedded styles and search behavior.
@@ -662,13 +739,20 @@ def render_html(parameters: list[Parameter], lang: str, version: str) -> str:
     german = lang.upper() == "DE"
     rows = []
     for parameter in parameters:
-        search = " ".join([str(parameter.id), parameter.define, parameter.title, parameter.datatype, parameter.access, *(plain_html_text(value) for value in parameter.fields.values()), plain_html_text(parameter.description_html)]).lower()
+        search = " ".join([str(parameter.id), parameter.define, parameter.title, parameter.datatype, parameter.access, *(plain_html_text(value) for value in parameter.fields.values()), plain_html_text(parameter.description_html)])
+        if constants:
+            names = set(re.findall(r"\bnc[A-Za-z0-9_]+\b", search))
+            for name in sorted(names):
+                constant = constants.get(name)
+                if constant and constant.decimal is not None:
+                    search += f" {constant.raw_value} {constant.decimal} {constant_hexadecimal(constant.decimal)}"
+        search = search.lower()
         fields = "".join(f'<tr><th>{html_lib.escape(label)}</th><td>{value}</td></tr>' for label, value in parameter.fields.items())
         missing = f'<p class="missing">{"Details nicht verfügbar" if german else "Details not available"}</p>' if parameter.missing else ""
         rows.append(f'<details id="param-{parameter.id}" class="param" data-id="{parameter.id}" data-define="{html_lib.escape(parameter.define, quote=True)}" data-title="{html_lib.escape(parameter.title, quote=True)}" data-datatype="{html_lib.escape(parameter.datatype, quote=True)}" data-access="{html_lib.escape(parameter.access, quote=True)}" data-search="{html_lib.escape(search, quote=True)}"><summary>{html_lib.escape(str(parameter.id))} — {html_lib.escape(parameter.datatype)} — {html_lib.escape(parameter.define)}: {html_lib.escape(parameter.title)}</summary><div class="details">{missing}<table><tbody>{fields}</tbody></table>{parameter.description_html}</div></details>')
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     # Keep CSS and search behavior inline so the output works without a web server.
-    css = """*{box-sizing:border-box}body{margin:0;background:#f4f1ea;color:#202a2e;font:16px Georgia,serif}header,main{max-width:1100px;margin:auto;padding:28px 20px}header{border-bottom:3px solid #d96c3b}h1{margin:0 0 8px;font:700 2rem 'Trebuchet MS',sans-serif}small{color:#536269}.tools{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0;position:sticky;top:0;background:#f4f1ea;padding:12px 0;z-index:2}input,select,button{font:inherit;padding:10px;border:1px solid #9da8a8;background:#fff}input{flex:1;min-width:220px}button{cursor:pointer;background:#d96c3b;color:white;border-color:#d96c3b}.param{background:white;border:1px solid #cad1cf;margin:8px 0}.param summary{cursor:pointer;padding:12px;font-family:'Trebuchet MS',sans-serif;font-weight:bold}.details{padding:0 14px 16px}.details table{border-collapse:collapse;width:100%;margin:8px 0}.details th,.details td{border-bottom:1px solid #e1e5e3;padding:7px;text-align:left;vertical-align:top}.details th{width:190px;color:#536269}.nc-const-value{color:#b44724;font-weight:bold}.missing{color:#b44724;font-style:italic}.hidden{display:none}@media(max-width:600px){body{font-size:15px}header,main{padding:20px 12px}.tools>*{width:100%}.details th{width:35%}}"""
+    css = """*{box-sizing:border-box}body{margin:0;background:#f4f1ea;color:#202a2e;font:16px Georgia,serif}header,main{max-width:1100px;margin:auto;padding:28px 20px}header{border-bottom:3px solid #d96c3b}h1{margin:0 0 8px;font:700 2rem 'Trebuchet MS',sans-serif}small{color:#536269}.tools{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0;position:sticky;top:0;background:#f4f1ea;padding:12px 0;z-index:2}input,select,button{font:inherit;padding:10px;border:1px solid #9da8a8;background:#fff}input{flex:1;min-width:220px}button{cursor:pointer;background:#d96c3b;color:white;border-color:#d96c3b}.param{background:white;border:1px solid #cad1cf;margin:8px 0}.param summary{cursor:pointer;padding:12px;font-family:'Trebuchet MS',sans-serif;font-weight:bold}.details{padding:0 14px 16px}.details table{border-collapse:collapse;width:100%;margin:8px 0}.details th,.details td{border-bottom:1px solid #e1e5e3;padding:7px;text-align:left;vertical-align:top}.details th{width:190px;color:#536269}.missing{color:#b44724;font-style:italic}.hidden{display:none}@media(max-width:600px){body{font-size:15px}header,main{padding:20px 12px}.tools>*{width:100%}.details th{width:35%}}"""
     js = """(() => { const input=document.querySelector('#search'), count=document.querySelector('#count'), clear=document.querySelector('#clear'), type=document.querySelector('#type'), access=document.querySelector('#access'), items=[...document.querySelectorAll('.param')]; const run=()=>{const raw=input.value.trim().toLowerCase(), terms=raw.split(/\\s+/).filter(Boolean), exact=/^\\d+$/.test(raw), filtered=items.filter(x=>{const data=x.dataset, words=terms.every(t=>{let key='search', value=data.search;if(t.includes(':')){const p=t.indexOf(':');key={define:'define',id:'id',type:'datatype'}[t.slice(0,p)]||key;value=data[key]||'';t=t.slice(p+1)}return value.includes(t)});return words&&(!type.value||data.datatype===type.value)&&(!access.value||data.access===access.value)});items.forEach(x=>x.classList.toggle('hidden',!filtered.includes(x)));filtered.sort((a,b)=>exact&&a.dataset.id===raw?-1:b.dataset.id===raw?1:0).forEach(x=>x.parentNode.appendChild(x));count.textContent=`${filtered.length} / ${items.length}`;history.replaceState(null,'',raw?'#q='+encodeURIComponent(input.value):location.pathname)};let timer;input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(run,150)});[type,access].forEach(x=>x.addEventListener('change',run));clear.onclick=()=>{input.value='';run();input.focus()};document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==input){e.preventDefault();input.focus()}if(e.key==='Escape'){input.value='';run()}});if(location.hash.startsWith('#q='))input.value=decodeURIComponent(location.hash.slice(3));run();})();"""
     types = sorted({p.datatype for p in parameters if p.datatype})
     type_options = f'<option value="">{"Alle Datentypen" if german else "All data types"}</option>' + ''.join(f'<option>{html_lib.escape(x)}</option>' for x in types)
@@ -685,6 +769,83 @@ def render_html(parameters: list[Parameter], lang: str, version: str) -> str:
     access_label = "Zugriff" if german else "Access"
     clear_label = "Leeren" if german else "Clear"
     return f'<!DOCTYPE html><html lang="{lang_attr}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{css}</style></head><body><header><h1>{heading}</h1><small>{source}: B&amp;R Automation Help, version {html_lib.escape(version)}, {generated_label} {generated} | {len(parameters)} {parameter_label}</small></header><main><div class="tools"><input id="search" autofocus placeholder="{search_placeholder}" aria-label="{search_label}"><select id="type" aria-label="{type_label}">{type_options}</select><select id="access" aria-label="{access_label}">{access_options}</select><button id="clear" type="button">{clear_label}</button><output id="count"></output></div>{''.join(rows)}</main><script>{js}</script></body></html>'
+
+
+def constant_hexadecimal(value: int) -> str:
+    """Format an integer using signed hexadecimal notation."""
+    return ("-0x" if value < 0 else "0x") + format(abs(value), "X")
+
+
+def render_constants(constants: dict[str, NcConstant], lang: str, version: str) -> str:
+    """Render NC constants as a searchable table."""
+    german = lang.upper() == "DE"
+    rows = []
+    for constant in sorted(constants.values(), key=lambda item: item.name.casefold()):
+        decimal = str(constant.decimal) if constant.decimal is not None else "—"
+        canonical_hex = constant_hexadecimal(constant.decimal) if constant.decimal is not None else "—"
+        hexadecimal = (
+            constant.raw_value
+            if constant.decimal is not None and constant.raw_value.lower().startswith("0x")
+            else canonical_hex
+        )
+        description = constant.description
+        if constant.decimal is None:
+            description = f'{description} ({"Quellwert" if german else "Source value"}: {constant.raw_value})'
+        values = (constant.name, constant.datatype, decimal, hexadecimal, description)
+        search = html_lib.escape(" ".join((*values, canonical_hex)).lower(), quote=True)
+        cells = "".join(f"<td>{html_lib.escape(value)}</td>" for value in values)
+        rows.append(f'<tr class="constant" data-search="{search}">{cells}</tr>')
+    generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    css = """*{box-sizing:border-box}body{margin:0;background:#f4f1ea;color:#202a2e;font:16px Georgia,serif}header,main{max-width:1100px;margin:auto;padding:28px 20px}header{border-bottom:3px solid #d96c3b}h1{margin:0 0 8px;font:700 2rem 'Trebuchet MS',sans-serif}small{color:#536269}.tools{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0;position:sticky;top:0;background:#f4f1ea;padding:12px 0;z-index:2}input,button{font:inherit;padding:10px;border:1px solid #9da8a8;background:#fff}input{flex:1;min-width:220px}button{cursor:pointer;background:#d96c3b;color:white;border-color:#d96c3b}.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;background:white}th,td{border-bottom:1px solid #e1e5e3;padding:10px;text-align:left;vertical-align:top}th{font-family:'Trebuchet MS',sans-serif;color:#536269}td:first-child{font-family:'Trebuchet MS',sans-serif;font-weight:bold}td:nth-child(3),td:nth-child(4){font-variant-numeric:tabular-nums;white-space:nowrap}.hidden{display:none}@media(max-width:600px){body{font-size:15px}header,main{padding:20px 12px}.tools>*{width:100%}}"""
+    js = """(() => {const input=document.querySelector('#search'),count=document.querySelector('#count'),clear=document.querySelector('#clear'),items=[...document.querySelectorAll('.constant')];const run=()=>{const raw=input.value.trim().toLowerCase(),terms=raw.split(/\\s+/).filter(Boolean);let matches=0;items.forEach(item=>{const visible=terms.every(term=>item.dataset.search.includes(term));item.classList.toggle('hidden',!visible);if(visible)matches++});count.textContent=`${matches} / ${items.length}`;history.replaceState(null,'',raw?'#q='+encodeURIComponent(input.value):location.pathname)};let timer;input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(run,150)});clear.onclick=()=>{clearTimeout(timer);input.value='';run();input.focus()};document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==input){e.preventDefault();input.focus()}if(e.key==='Escape'){clearTimeout(timer);input.value='';run()}});if(location.hash.startsWith('#q='))input.value=decodeURIComponent(location.hash.slice(3));run()})();"""
+    lang_attr = html_lib.escape(lang.lower(), quote=True)
+    heading = "NC-Konstanten" if german else "NC Constants"
+    source = "Quelle" if german else "Source"
+    generated_label = "erstellt" if german else "generated"
+    search_label = "Suche" if german else "Search"
+    search_placeholder = "Konstanten suchen..." if german else "Search constants..."
+    clear_label = "Leeren" if german else "Clear"
+    labels = ("Name", "Datentyp", "Dezimal", "Hexadezimal", "Beschreibung") if german else (
+        "Name", "Data type", "Decimal", "Hexadecimal", "Description"
+    )
+    headers = "".join(f'<th scope="col">{label}</th>' for label in labels)
+    return (
+        f'<!DOCTYPE html><html lang="{lang_attr}"><head><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{heading}</title>'
+        f'<style>{css}</style></head><body><header><h1>{heading}</h1><small>{source}: '
+        f'B&amp;R Automation Help, version {html_lib.escape(version)}, {generated_label} {generated} | '
+        f'{len(constants)} {"Konstanten" if german else "constants"}</small></header><main>'
+        f'<div class="tools"><input id="search" autofocus placeholder="{search_placeholder}" '
+        f'aria-label="{search_label}"><button id="clear" type="button">{clear_label}</button>'
+        f'<output id="count"></output></div><div class="table-wrap"><table><thead><tr>{headers}'
+        f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div></main><script>{js}</script></body></html>'
+    )
+
+
+def error_details_for_output(
+    error: ErrorEntry, help_dir: Path, output_file: Path, error_indices: dict[str, int]
+) -> str:
+    """Rebase error-detail resources and link known errors to their list entries."""
+    soup = BeautifulSoup(error.details_html, "lxml")
+    source = join(help_dir.as_posix(), error.source_path)
+    for node in soup.select("a[href], img[src]"):
+        attribute = "href" if node.name == "a" else "src"
+        reference = str(node[attribute])
+        parsed = urlparse(reference)
+        if parsed.scheme or parsed.netloc or reference.startswith("//"):
+            continue
+        target = normpath(join(dirname(source), unquote(parsed.path))) if parsed.path else source
+        target_path = Path(target)
+        if (
+            node.name == "a" and dirname(target) == dirname(source)
+            and target_path.suffix.lower() in {".htm", ".html"}
+            and target_path.stem in error_indices and not parsed.query and not parsed.fragment
+        ):
+            node[attribute] = f'#error-{error_indices[target_path.stem]}'
+        else:
+            relative = relpath(target, output_file.parent.as_posix())
+            node[attribute] = relative + (f"?{parsed.query}" if parsed.query else "") + (f"#{parsed.fragment}" if parsed.fragment else "")
+    return "".join(str(node) for node in soup.body.contents) if soup.body else ""
 
 
 def render_errors(
@@ -708,14 +869,16 @@ def render_errors(
     """
     german = lang.upper() == "DE"
     rows = []
+    error_indices = {error.number: index for index, error in enumerate(errors)}
     for index, error in enumerate(errors):
         number_filter = html_lib.escape(f"{error.code} {error.number}".casefold(), quote=True)
         text_filter = html_lib.escape(error.text.casefold(), quote=True)
         severity_filter = html_lib.escape(error.severity.casefold(), quote=True)
-        description_filter = html_lib.escape(error.description.casefold(), quote=True)
-        description = html_lib.escape(error.description) if error.description else ("Beschreibung nicht verfügbar." if german else "Description not available.")
-        detail_file = help_dir / "ncsoftware" / "acp10_errortext" / "html" / f"{error.number}.htm"
-        detail_href = Path(__import__("os").path.relpath(detail_file, output_file.parent)).as_posix()
+        details = error_details_for_output(error, help_dir, output_file, error_indices) if error.details_html else ""
+        if not details:
+            description = html_lib.escape(error.description) if error.description else ("Beschreibung nicht verfügbar." if german else "Description not available.")
+            details = f'<h2>{"Beschreibung" if german else "Description"}</h2><p>{description}</p>'
+        description_filter = html_lib.escape(plain_html_text(details).casefold(), quote=True)
         rows.append(
             f'<details id="error-{index}" class="error" data-error-number="{number_filter}" '
             f'data-error-text="{text_filter}" data-severity="{severity_filter}" '
@@ -723,9 +886,7 @@ def render_errors(
             f'{html_lib.escape(error.code)} [{html_lib.escape(error.number)}]</span>'
             f'<span class="error-text">{html_lib.escape(error.text)}</span>'
             f'<span class="severity">{html_lib.escape(error.severity or "Unknown")}</span>'
-            f'</summary><div class="details"><h2>Description</h2><p>{description}</p>'
-            f'<p class="full-description"><a href="{html_lib.escape(detail_href, quote=True)}">'
-            f'Open full description in local help</a></p></div></details>'
+            f'</summary><div class="details">{details}</div></details>'
         )
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     severities = sorted({error.severity for error in errors if error.severity}, key=str.casefold)
@@ -733,7 +894,7 @@ def render_errors(
         f'<option value="{html_lib.escape(value.casefold(), quote=True)}">{html_lib.escape(value)}</option>'
         for value in severities
     )
-    css = """*{box-sizing:border-box}body{margin:0;background:#f4f1ea;color:#202a2e;font:16px Georgia,serif}header,main{max-width:1100px;margin:auto;padding:28px 20px}header{border-bottom:3px solid #d96c3b}h1{margin:0 0 8px;font:700 2rem 'Trebuchet MS',sans-serif}small{color:#536269}.tools{display:grid;grid-template-columns:1fr 1.4fr .8fr 1.8fr auto;gap:10px;align-items:end;margin:20px 0;position:sticky;top:0;background:#f4f1ea;padding:12px 0;z-index:2}.tools label{display:grid;gap:5px;font:600 .9rem 'Trebuchet MS',sans-serif}input,select,button{width:100%;font:inherit;padding:10px;border:1px solid #9da8a8;background:#fff}.tools button{width:auto;cursor:pointer;background:#d96c3b;color:white;border-color:#d96c3b}.error{background:white;border:1px solid #cad1cf;margin:8px 0}.error summary{display:grid;grid-template-columns:minmax(180px,.8fr) minmax(220px,2fr) auto;gap:12px;align-items:center;cursor:pointer;padding:12px;font-family:'Trebuchet MS',sans-serif;font-weight:bold}.number{font-variant-numeric:tabular-nums;white-space:nowrap}.severity{color:#9b3f21}.details{padding:0 14px 12px}.details h2{font:700 1rem 'Trebuchet MS',sans-serif}.details p{margin:0 0 8px;line-height:1.5}.details .full-description{margin-top:12px}.details a{color:#9b3f21;font-weight:bold}.hidden{display:none}.empty{color:#536269}@media(max-width:760px){header,main{padding:20px 12px}.tools{grid-template-columns:1fr 1fr}.error summary{grid-template-columns:1fr;gap:5px}}"""
+    css = """*{box-sizing:border-box}body{margin:0;background:#f4f1ea;color:#202a2e;font:16px Georgia,serif}header,main{max-width:1100px;margin:auto;padding:28px 20px}header{border-bottom:3px solid #d96c3b}h1{margin:0 0 8px;font:700 2rem 'Trebuchet MS',sans-serif}small{color:#536269}.tools{display:grid;grid-template-columns:1fr 1.4fr .8fr 1.8fr auto;gap:10px;align-items:end;margin:20px 0;position:sticky;top:0;background:#f4f1ea;padding:12px 0;z-index:2}.tools label{display:grid;gap:5px;font:600 .9rem 'Trebuchet MS',sans-serif}input,select,button{width:100%;font:inherit;padding:10px;border:1px solid #9da8a8;background:#fff}.tools button{width:auto;cursor:pointer;background:#d96c3b;color:white;border-color:#d96c3b}.error{background:white;border:1px solid #cad1cf;margin:8px 0}.error summary{display:grid;grid-template-columns:minmax(180px,.8fr) minmax(220px,2fr) auto;gap:12px;align-items:center;cursor:pointer;padding:12px;font-family:'Trebuchet MS',sans-serif;font-weight:bold}.number{font-variant-numeric:tabular-nums;white-space:nowrap}.severity{color:#9b3f21}.details{padding:0 14px 12px}.details h2{font:700 1rem 'Trebuchet MS',sans-serif}.details p{margin:0 0 8px;line-height:1.5}.details table{border-collapse:collapse;max-width:100%;margin:8px 0}.details th,.details td{border-bottom:1px solid #e1e5e3;padding:6px;text-align:left;vertical-align:top}.details img{max-width:100%;height:auto}.details a{color:#9b3f21;font-weight:bold}.hidden{display:none}.empty{color:#536269}@media(max-width:760px){header,main{padding:20px 12px}.tools{grid-template-columns:1fr 1fr}.error summary{grid-template-columns:1fr;gap:5px}}"""
     js = """(() => { const inputs=[...document.querySelectorAll('[data-filter]')], severity=document.querySelector('#severity'), count=document.querySelector('#count'), clear=document.querySelector('#clear'), empty=document.querySelector('#empty'), items=[...document.querySelectorAll('.error')]; const run=()=>{const filtered=items.filter(item=>inputs.every(input=>item.dataset[input.dataset.filter].includes(input.value.trim().toLowerCase()))&&(!severity.value||item.dataset.severity===severity.value));items.forEach(item=>item.classList.toggle('hidden',!filtered.includes(item)));count.textContent=`${filtered.length} / ${items.length}`;empty.classList.toggle('hidden',filtered.length!==0)};inputs.forEach(input=>input.addEventListener('input',run));severity.addEventListener('change',run);clear.onclick=()=>{inputs.forEach(input=>input.value='');severity.value='';run();inputs[0].focus()};run()})();"""
     lang_attr = html_lib.escape(lang.lower(), quote=True)
     title = "ACOPOS Fehlerliste" if german else "ACOPOS Error List"
@@ -771,6 +932,75 @@ def render_errors(
     )
 
 
+def localize_parameter_images(
+    document: str, client: HelpClient, files: dict[str, bytes], issues: list[str]
+) -> str:
+    """Include remote images from parameter descriptions in the archive."""
+    soup = BeautifulSoup(document, "lxml")
+    downloaded: dict[str, str | None] = {}
+    for image in soup.select("img[src]"):
+        url = str(image["src"])
+        if not url.startswith("https://"):
+            continue
+        if url not in downloaded:
+            suffix = Path(urlparse(url).path).suffix.lower()
+            name = hashlib.sha256(url.encode("utf-8")).hexdigest() + suffix
+            path = f"acopos_help/assets/parameter_images/{name}"
+            try:
+                files[path] = client.get_asset(url)
+                downloaded[url] = path
+            except RuntimeError as exc:
+                LOG.warning("Parameter image could not be loaded %s: %s", url, exc)
+                issues.append(f"Parameter image could not be loaded: {url}")
+                downloaded[url] = None
+        if downloaded[url]:
+            image["src"] = downloaded[url]
+        else:
+            del image["src"]
+    return str(soup)
+
+
+def rewrite_help_parameter_links(
+    files: dict[str, bytes], param_ids: dict[str, int], issues: list[str]
+) -> None:
+    """Link help and error references to the corresponding embedded parameter entries."""
+    missing: set[str] = set()
+    for path, content in files.items():
+        if (not path.startswith("acopos_help/") and path != "acopos_errors.html") or not path.lower().endswith((".htm", ".html")):
+            continue
+        if b"acp10_parameter" not in content.lower():
+            continue
+        soup = BeautifulSoup(content, "lxml")
+        changed = False
+        for link in soup.select("a[href]"):
+            href = str(link["href"])
+            parsed = urlparse(href)
+            if (parsed.scheme and parsed.scheme.lower() not in {"http", "https"}) or (
+                parsed.netloc and parsed.hostname != "help.br-automation.com"
+            ):
+                continue
+            target = help_path_from_href(href)
+            if not target or not target.startswith(PARAM_PREFIX):
+                continue
+            name = Path(target).name
+            param_id = param_ids.get(name)
+            if param_id is not None and param_id >= 0:
+                fragment = f"param-{param_id}"
+            else:
+                fragment = "q=" + quote(Path(name).stem, safe="")
+                missing.add(target)
+            link["href"] = relpath("acopos_parameters.html", dirname(path)) + "#" + fragment
+            link.attrs.pop("target", None)
+            link.attrs.pop("rel", None)
+            changed = True
+        if changed:
+            files[path] = str(soup).encode("utf-8")
+    for target in sorted(missing):
+        message = f"Parameter link not present in the list; using search: {target}"
+        LOG.warning(message)
+        issues.append(message)
+
+
 def main() -> int:
     """Parse CLI options, download help content, and write generated output.
 
@@ -779,59 +1009,82 @@ def main() -> int:
         or 2 when more than five percent of parameter detail pages are missing.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-o", "--output", type=Path, default=Path("acopos_parameters.html"))
-    parser.add_argument("--errors-output", type=Path, default=Path("acopos_errors.html"))
+    parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--lang", default="EN"); 
     parser.add_argument("--version", default="6"); 
     parser.add_argument("--workers", type=int, default=8); 
     parser.add_argument("--delay", type=float, default=0.1); 
     parser.add_argument("--cache-dir", type=Path, default=Path(".cache")); 
-    parser.add_argument("--help-dir", type=Path, default=Path("acopos_help")); 
     parser.add_argument("--no-cache", action="store_true"); 
     parser.add_argument("--refresh", action="store_true"); 
     parser.add_argument("--limit", type=int); 
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
+    if args.output is None:
+        filename = "acopos_reference_de.html" if args.lang.upper() == "DE" else "acopos_reference.html"
+        args.output = Path("build") / filename
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s: %(message)s",
         handlers=[IdleDotHandler()],
     )
     client = HelpClient(args.lang, args.version, args.cache_dir, not args.no_cache, args.refresh, max(0, args.delay), args.workers)
-    try:
-        # Load shared reference data before fetching individual parameter detail pages.
-        help_dir = download_help_tree(client, args.help_dir)
-        constants = parse_constants(client.get("libraries/ncglobal/dataconst/ncconstants.html"))
-        refs = parse_overview(client.get("ncsoftware/acp10_parameter/acp10_parameter_nach_nummern.htm"))
-    except Exception as exc:
-        LOG.error("Overview or constants could not be loaded: %s", exc); return 1
-    refs = refs[:args.limit] if args.limit else refs
-    param_ids = {Path(ref.source_path).name: ref.id for ref in refs}
-    parameters: list[Parameter] = []
-    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futures = {pool.submit(client.get, ref.source_path): ref for ref in refs}
-        for future in as_completed(futures):
-            ref = futures[future]
+    with tempfile.TemporaryDirectory(prefix="acopos-help-") as temp_dir:
+        issues: list[str] = []
+        try:
+            constants = parse_constants(client.get("libraries/ncglobal/dataconst/ncconstants.html"))
+            refs = parse_overview(client.get("ncsoftware/acp10_parameter/acp10_parameter_nach_nummern.htm"))
+        except Exception as exc:
+            LOG.error("Help, overview or constants could not be loaded: %s", exc); return 1
+        refs = refs[:args.limit] if args.limit else refs
+        param_ids = {Path(ref.source_path).name: ref.id for ref in refs}
+        parameters: list[Parameter] = []
+        virtual_help = Path("acopos_help")
+        virtual_parameters = Path("acopos_parameters.html")
+        with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            futures = {pool.submit(client.get, ref.source_path): ref for ref in refs}
+            for future in as_completed(futures):
+                ref = futures[future]
+                try:
+                    parameter = parse_parameter(future.result(), ref)
+                except Exception as exc:
+                    LOG.warning("Details missing for %s: %s", ref.id, exc)
+                    issues.append(f"Parameter details missing: {ref.id}")
+                    parameter = Parameter(ref.id, ref.define, ref.title, ref.datatype, "", ref.source_path, missing=True)
+                parameters.append(parameter)
+        extra_paths = parameter_help_paths(parameters, param_ids)
+        try:
+            help_dir = download_help_tree(client, Path(temp_dir) / "acopos_help", issues, extra_paths)
+        except Exception as exc:
+            LOG.error("Help, overview or constants could not be loaded: %s", exc); return 1
+        downloaded_extra = {path for path in extra_paths if (help_dir / path).is_file()}
+        for index, parameter in enumerate(parameters):
             try:
-                parameter = parse_parameter(future.result(), ref)
-                for key, value in list(parameter.fields.items()): parameter.fields[key] = sanitize_and_enrich(value, constants, param_ids, help_dir, args.output)
-                parameter.description_html = sanitize_and_enrich(parameter.description_html, constants, param_ids, help_dir, args.output)
+                for key, value in list(parameter.fields.items()):
+                    parameter.fields[key] = sanitize_and_enrich(value, constants, param_ids, virtual_help, virtual_parameters, downloaded_extra)
+                parameter.description_html = sanitize_and_enrich(parameter.description_html, constants, param_ids, virtual_help, virtual_parameters, downloaded_extra)
             except Exception as exc:
-                LOG.warning("Details missing for %s: %s", ref.id, exc)
-                parameter = Parameter(ref.id, ref.define, ref.title, ref.datatype, "", ref.source_path, missing=True)
+                LOG.warning("Details missing for %s: %s", parameter.id, exc)
+                issues.append(f"Parameter details missing: {parameter.id}")
+                parameter = Parameter(parameter.id, parameter.define, parameter.title, parameter.datatype, "", parameter.source_path, missing=True)
+                parameters[index] = parameter
             parameter.search_text = " ".join([parameter.define, parameter.title, parameter.datatype, parameter.access, *(plain_html_text(value) for value in parameter.fields.values()), plain_html_text(parameter.description_html)])
-            parameters.append(parameter)
-    parameters.sort(key=lambda item: item.id)
-    missing = sum(p.missing for p in parameters)
-    args.output.write_text(render_html(parameters, args.lang, args.version), encoding="utf-8")
-    LOG.info("%s written with %d parameters", args.output, len(parameters))
-    errors = parse_error_pages(help_dir)
-    args.errors_output.parent.mkdir(parents=True, exist_ok=True)
-    args.errors_output.write_text(
-        render_errors(errors, args.lang, args.version, help_dir, args.errors_output),
-        encoding="utf-8",
-    )
-    LOG.info("%s written with %d errors", args.errors_output, len(errors))
+        parameters.sort(key=lambda item: item.id)
+        missing = sum(p.missing for p in parameters)
+        errors = parse_error_pages(help_dir)
+        files = {
+            "acopos_help/" + path.relative_to(help_dir).as_posix(): path.read_bytes()
+            for path in help_dir.rglob("*") if path.is_file()
+        }
+        parameter_html = render_html(parameters, args.lang, args.version, constants)
+        parameter_html = localize_parameter_images(parameter_html, client, files, issues)
+        files["acopos_parameters.html"] = parameter_html.encode("utf-8")
+        files["acopos_errors.html"] = render_errors(errors, args.lang, args.version, virtual_help, Path("acopos_errors.html")).encode("utf-8")
+        files["nc_constants.html"] = render_constants(constants, args.lang, args.version).encode("utf-8")
+        rewrite_help_parameter_links(files, param_ids, issues)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(render_offline_reference(files, args.lang, issues), encoding="utf-8")
+        LOG.info("%s written with %d parameters, %d errors, %d constants and %d resources", args.output, len(parameters), len(errors), len(constants), len(files))
     # Exit code 2 flags output where more than five percent of detail pages failed.
     return 2 if parameters and missing / len(parameters) > 0.05 else 0
 

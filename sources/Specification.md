@@ -2,11 +2,12 @@
 
 ## 1. Purpose
 
-A Python script (`generate_acopos_parameter_list.py`) downloads ACOPOS documentation from the B&R
+A Python script (`sources/generate_acopos_parameter_list.py`) downloads ACOPOS documentation from the B&R
 Automation Help (version 6, language EN by default; both are configurable), enriches it, and
-generates searchable HTML files (`acopos_parameters.html` and `acopos_errors.html`) plus a local
-copy of the sections "ACOPOS drive functions" and "ACOPOS Error Texts" including HTML, CSS, and
-JavaScript.
+generates one searchable HTML file (`build/acopos_reference.html` by default, or
+`build/acopos_reference_de.html` for German) containing parameter and error lists
+and local copies of the sections "ACOPOS drive functions" and "ACOPOS Error Texts", including
+their HTML, CSS, JavaScript, and images.
 
 Motivation: The online help spreads the information across more than 1000 individual pages, is only
 usable online, and shows NC constants without their numeric values.
@@ -119,48 +120,47 @@ Columns: name, data type, value (decimal **or** hexadecimal `0x…`), descriptio
 ## 4. Processing Steps
 
 1. **Load constants** → dictionary of `NcConstant` values indexed by name.
-   - `0x…` is additionally computed as a decimal value (`int(v, 16)`).
+   - Integer values are converted to both decimal and hexadecimal for the constants table.
+     Negative numbers use signed hexadecimal notation (for example, `-0x1`).
+   - Non-numeric source values are retained and logged; their numeric representations are unavailable.
    - For duplicate names with the same value: store once.
      For duplicate names with a different value: keep the first definition and emit a warning.
 2. **Load overview** → list of all parameters (ID, data type, define, title, detail path).
 3. **Load detail pages** (in parallel, see §7) → per parameter the field pairs + description block.
 4. **Post-processing** (see §5).
-5. **Render** the parameter and error-list HTML files (see §6).
+5. **Render** the parameter and error lists and package them with the local help (see §6).
 
 ## 5. Post-Processing Rules
 
-### 5.1 Annotate NC Constants
+### 5.1 NC Constant Quickinfo
 
-In parameter field and description text copied from the help, every occurrence of a known constant
-name is supplemented with the numeric value in parentheses:
-
-```
-ncSWITCH_ON  →  ncSWITCH_ON (0x0102 / 258)
-ncSWITCH_OFF →  ncSWITCH_OFF (0x0103 / 259)
-```
-
-Rules:
-
-- Detection via word boundaries: `\bnc[A-Z0-9_]+\b`; replace only if the name is in the constants dictionary.
-- **Longest match first** (e.g. `ncSWITCH_ON` before `ncSWITCH`) so that no partial matches occur.
-- Replacement happens **only in text nodes**, never in attribute values (hrefs, classes) or in
-  already inserted annotations (no multiple annotation).
-- If the original value was hexadecimal, `(<hex> / <decimal>)` is output; if it was decimal, only `(<decimal>)`.
-- Unknown `nc…` identifiers remain unchanged; they are collected and logged as a warning at the end.
-- The annotation gets the CSS class `nc-const-value` so that it can be visually set apart, and a
-  `title` attribute with the description of the constant.
+Known NC constant names in offline text show their decimal value, hexadecimal value, and meaning
+from the NC constants table on hover or keyboard focus. Names are matched as complete identifiers;
+unknown identifiers and attribute values are unchanged. The numeric values are not inserted into
+parameter text, but remain searchable in the parameter list.
 
 ### 5.2 Links
 
 - Links to `#/<lang>/<version>/ncsoftware/acp10_drivefunctions/…` and
-  `#/<lang>/<version>/ncsoftware/acp10_errortext/…` are rewritten to corresponding local HTML
-  files under `acopos_help/`. The link structure within these two help trees is also resolved locally.
+  `#/<lang>/<version>/ncsoftware/acp10_errortext/…` are rewritten to corresponding virtual
+  files within the embedded help archive. Links within these help trees are resolved locally.
+- Links from the parameter and error lists to embedded drive functions open in a new browser tab.
+- Embedded drive functions use `#f4f1ea` as their page background.
 - Links to other parameter pages (`…/acp10_parameter/html/<name>.htm`) are rewritten into **internal**
   anchors of the generated file: `#param-<ID>`.
+- Parameter links in the embedded help and error list also open the corresponding list entry. If
+  the parameter is absent from the generated list, the link opens a search for its name and a warning
+  is recorded.
+- Help pages directly referenced by parameter details or the original embedded help are downloaded
+  and embedded with their resources. Links to these pages open locally when the download succeeded;
+  otherwise they remain online links and the download failure is reported. Pages linked only from
+  the newly included targets are not recursively downloaded.
+- Hovering over an internal parameter link shows its details in a preview that closes when the
+  pointer leaves it. For search links, the preview lists matching parameters instead.
 - All remaining Automation Help routes continue to point to the original help site using their
   language and version.
-- Referenced CSS, JavaScript, and image assets in the local help trees are downloaded and rewritten
-  to relative local paths; failed asset downloads are logged and may leave missing local files.
+- Referenced CSS, JavaScript, and image assets in the local help trees, including CSS resource
+  references, are downloaded and embedded; failed downloads are logged and reported in the output.
 - The click interceptor `iframe-communicator.js` is not embedded into the local individual files,
   because it blocks normal browser navigation with `preventDefault()`. Missing relative links in
   downloaded help pages are removed; parameter-detail links can still point to a missing local page
@@ -181,19 +181,18 @@ filtered. `target` and `rel` are added to external Automation Help links when ne
 
 All values that do not originate from the HTML (title, define, IDs) are escaped during rendering.
 
-## 6. Output: HTML Files and Local Help
+## 6. Output: One HTML File
 
 ### 6.1 Hard Requirements
 
-- **Two searchable HTML files**: `acopos_parameters.html` and `acopos_errors.html`, each with inline
-  CSS and JavaScript and no external stylesheet or script dependency. The parameter list links to
-  the separately stored `acopos_help/` tree. HTTPS image URLs from parameter content are retained,
-  so external network requests are possible when such images are present. External help links also
-  require a connection when opened.
-- Generated content and successfully downloaded local help are usable offline, UTF-8,
-  `<!DOCTYPE html>`, except for retained remote HTTPS images or unavailable local assets. The HTML
-  language attribute is currently fixed to `lang="en"`, including when source content is localized.
-- Target size: the file may be several MB in size; a load time of < 2 s is aimed for.
+- **One searchable HTML file**: `acopos_reference.html` embeds the parameter list, error list and
+  local help in a compressed archive. Identical resource contents are stored only once.
+- Current Microsoft Edge and Google Chrome open the file directly without a server or additional
+  files. Links outside the included help sections require a connection. Failed downloads and
+  unavailable resources are reported.
+- Embedded forms and frames and dynamically loaded resources are not supported by the offline
+  viewer.
+- Actual size, loading time and memory use depend on the downloaded source content.
 
 ### 6.2 Layout
 
@@ -207,8 +206,8 @@ Result list  : one row per parameter, expandable
 When their downloads succeed, the two entry points
 `ncsoftware/acp10_drivefunctions/acopos_index.html` and
 `ncsoftware/acp10_errortext/index.htm`, the pages linked from them, and their referenced
-CSS/JavaScript assets are stored under `acopos_help/`. Failed page and asset downloads are logged,
-and the local tree may be incomplete.
+assets are embedded using virtual paths under `acopos_help/`. The download tree is temporary.
+Failed page and asset downloads are logged and reported; the embedded tree may be incomplete.
 
 ### 6.3 Presentation of a Parameter
 
@@ -216,7 +215,7 @@ Each parameter is a `<details id="param-<ID>" class="param" data-…>` element:
 
 - `<summary>`: `<ID> — <data type> — <define>: <title>`
 - Expanded content: definition table (all label/value pairs) + description block,
-  including annotated NC constants and preserved drive functions links.
+  including NC constant quickinfos and preserved drive functions links.
 
 Data attributes for the search:
 `data-id`, `data-define`, `data-title`, `data-datatype`, `data-access`, `data-search`
@@ -237,12 +236,21 @@ Data attributes for the search:
 
 ### 6.5 Error List
 
-`acopos_errors.html` is generated from numeric `.htm`/`.html` detail pages under
+The embedded error list is generated from numeric `.htm`/`.html` detail pages under
 `acopos_help/ncsoftware/acp10_errortext/html/`. Each expandable error shows its signed error code,
-bracketed error number, error text, severity, and description, with a relative link to the complete
-local help detail page. Independent controls filter by error number (matching either displayed
-number), error text, severity, and description. Filtering is case-insensitive and runs locally in
-the generated page.
+bracketed error number, error text, severity, and the complete detail content inline, including
+description, reaction, and cause and remedy where available. References to other listed errors open
+their entries in the list. Independent controls filter by error number (matching either displayed
+number), error text, severity, and detail content. Filtering is case-insensitive and runs locally
+in the generated page.
+
+### 6.6 NC Constants
+
+The navigation opens a separate searchable table of NC constants, including name, data type,
+decimal value, hexadecimal value, and description. Search is case-insensitive, matches all
+space-separated terms, and includes both displayed values and the unpadded hexadecimal value.
+The search is retained in the URL fragment. Non-numeric source values are shown separately in
+the description instead of being assigned a numeric value.
 
 ## 7. Non-Functional Requirements
 
@@ -265,16 +273,15 @@ the generated page.
 ## 8. CLI
 
 ```
-python generate_acopos_parameter_list.py [options]
+python sources/generate_acopos_parameter_list.py [options]
 
-  -o, --output PATH      Output file (default: acopos_parameters.html)
-  --errors-output PATH  Error-list file (default: acopos_errors.html)
+  -o, --output PATH      Output file (default: build/acopos_reference.html,
+                         or build/acopos_reference_de.html for --lang DE)
       --lang CODE        Language code for the API (default: EN)
       --version VER      Help version (default: 6)
       --workers N        Parallel downloads (default: 8)
       --delay SEC        Delay per request (default: 0.1)
       --cache-dir PATH   Cache directory (default: .cache)
-      --help-dir PATH    Local help directory (default: acopos_help; existing directory is replaced)
       --no-cache         Do not read or write the cache
       --refresh          Ignore cached entries and download them again
       --limit N          Process only the first N parameters (development/test)
@@ -291,10 +298,12 @@ python generate_acopos_parameter_list.py [options]
 | `parse_overview(source)` | Parse overview into `ParameterRef` values |
 | `parse_parameter(source, ref)` | Parse parameter fields and description |
 | `parse_error_pages(help_dir)` | Parse numeric error pages from the local help tree |
-| `sanitize_and_enrich(...)` | Sanitize fragments, rewrite links, and annotate constants |
+| `sanitize_and_enrich(...)` | Sanitize fragments, rewrite links, and check constant names |
 | `download_help_tree(client, output_dir)` | Download local help pages and assets |
 | `render_html(parameters, lang, version)` | Generate the searchable HTML document |
 | `render_errors(errors, lang, version)` | Generate the searchable error-list HTML document |
+| `sources/offline_bundle.py` | Compress, deduplicate, and embed the virtual files in one HTML document |
+| `sources/offline_viewer.js` | Open the embedded lists and help resources in the browser |
 | `main()` | Parse CLI options and run the generator |
 
 Data classes:
@@ -332,21 +341,19 @@ class Parameter:
     missing: bool = False
 ```
 
-1. The generated parameter-list file has inline CSS/JavaScript and no external stylesheet/script
-  dependency. HTTPS images may cause external requests; external help links are followed only when
-  clicked.
+1. The generated file embeds the lists and successfully downloaded help resources. Links outside
+  the included help sections require a connection.
 2. Parameter 334 (`CMD_PHASING`) is included and shows
-   `Value range: ncSWITCH_ON (0x0102 / 258), ncSWITCH_OFF (0x0103 / 259)`.
-3. The link "Motor phasing" in parameter 334 points to a local file under
-  `acopos_help/ncsoftware/acp10_drivefunctions/…`.
+   `Value range: ncSWITCH_ON, ncSWITCH_OFF`, with values available in the quickinfo.
+3. The link "Motor phasing" in parameter 334 opens the corresponding embedded help page.
 4. Searching for `phasing` returns parameter 334; searching for `334` returns it as the first match.
+   Hovering or focusing `ncSWITCH_ON` shows its value and meaning without expanding it in the text.
 5. The number of parameters in the output matches the number of rows of the overview page.
 6. Imported parameter fields/descriptions contain no executable `<script>`, `on*` event attributes,
    or `javascript:` links. The locally stored help pages contain the required JavaScript and CSS
    files and may keep those references.
-7. When downloads succeed, the help entry points and CSS/JavaScript/image assets are stored under
-   `acopos_help/`; asset download failures are logged. Rewritten help-page resource attributes do
-   not point directly to `buronlinehelpprod.blob.core.windows.net`.
+7. When downloads succeed, help entry points and CSS/JavaScript/image assets are embedded under
+   virtual paths; asset download failures are logged and reported in the output.
 8. A second run with a populated cache produces a byte-identical file
    (apart from the generation timestamp).
 

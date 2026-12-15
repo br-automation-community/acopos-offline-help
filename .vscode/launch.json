@@ -8,7 +8,7 @@
             "name": "Erstelle Hilfe",
             "type": "debugpy",
             "request": "launch",
-            "program": "generate_acopos_parameter_list.py",
+            "program": "${workspaceFolder}/sources/generate_acopos_parameter_list.py",
             "console": "integratedTerminal",
             "args": ["--lang", "DE", "--refresh"]
         },
@@ -16,7 +16,7 @@
             "name": "Create help",
             "type": "debugpy",
             "request": "launch",
-            "program": "generate_acopos_parameter_list.py",
+            "program": "${workspaceFolder}/sources/generate_acopos_parameter_list.py",
             "console": "integratedTerminal",
             "args": ["--refresh"]
         }

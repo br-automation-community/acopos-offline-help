@@ -6,5 +6,6 @@ __pycache__/
 *.html
 **/.cache/
 acopos_help/
+build/
 
 
