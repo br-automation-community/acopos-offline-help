@@ -107,6 +107,8 @@ or additional files are required for the embedded content. Missing downloads are
 generation and via the warning icon in the reference; links outside the included sections still require
 internet access. The generator uses temporary storage for help files and does not remove existing
 copies in `build/acopos_help/`.
+The Courier Prime font files used by the embedded help are bundled from `sources/fonts/`, so they
+remain available offline even if the original help-server URLs are missing.
 Missing archive resources detected while browsing are logged to the browser console rather than
 displayed in the page; missing pages and other errors remain visible.
 Embedded forms, frames, and dynamically loaded resources are not supported by the offline viewer.

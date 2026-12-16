@@ -162,6 +162,10 @@ parameter text, but remain searchable in the parameter list.
   language and version.
 - Referenced CSS, JavaScript, and image assets in the local help trees, including CSS resource
   references, are downloaded and embedded; failed downloads are logged and reported in the output.
+  Courier Prime font references from the B&R blob host are instead mapped to the licensed local
+  copies in `sources/fonts/`, and the OFL license is included in the embedded archive.
+  Optional `notice-symbol-info*.svg` assets are not fetched; their references are neutralized because
+  these decorative symbols are not needed offline.
 - The click interceptor `iframe-communicator.js` is not embedded into the local individual files,
   because it blocks normal browser navigation with `preventDefault()`. Missing relative links in
   downloaded help pages are removed; parameter-detail links can still point to a missing local page

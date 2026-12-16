@@ -395,6 +395,81 @@ class BundleTests(unittest.TestCase):
             self.assertEqual(client.paths.count("ncsoftware/acp10_drivefunctions/detail.html"), 1)
             self.assertEqual(issues, [])
 
+    def test_courier_prime_fonts_are_bundled_from_sources(self):
+        font_urls = {
+            "CourierPrime-Regular.ttf": (
+                "https://bronlinehelpstorage.blob.core.windows.net/content/de/6/"
+                "help/fonts/CourierPrime/CourierPrime-Regular.ttf"
+            ),
+            "CourierPrime-Bold.ttf": (
+                "https://bronlinehelpstorage.blob.core.windows.net/content/de/6/"
+                "help/fonts/CourierPrime/CourierPrime-Bold.ttf"
+            ),
+            "CourierPrime-BoldItalic.ttf": (
+                "https://bronlinehelpstorage.blob.core.windows.net/content/de/6/"
+                "help/fonts/CourierPrime/CourierPrime-BoldItalic.ttf"
+            ),
+        }
+
+        class Client:
+            workers = 1
+
+            def get(self, path):
+                return '<html><head><link href="/content/fonts.css"></head><body></body></html>'
+
+            def get_asset(self, url):
+                if url != "https://help.br-automation.com/content/fonts.css":
+                    raise AssertionError(f"Unexpected remote asset request: {url}")
+                declarations = "\n".join(f'src: url("{font_url}");' for font_url in font_urls.values())
+                return declarations.encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as temp:
+            issues = []
+            root = download_help_tree(Client(), Path(temp) / "help", issues)
+            css = (root / "assets" / "content" / "fonts.css").read_text(encoding="utf-8")
+            source_fonts = Path(generator.__file__).with_name("fonts")
+
+            for filename in font_urls:
+                with self.subTest(font=filename):
+                    self.assertEqual(
+                        (root / "assets" / "fonts" / filename).read_bytes(),
+                        (source_fonts / filename).read_bytes(),
+                    )
+                    self.assertIn(f'/assets/fonts/{filename}', css)
+                    self.assertNotIn(font_urls[filename], css)
+            self.assertTrue((root / "assets" / "fonts" / "OFL.txt").is_file())
+            self.assertEqual(issues, [])
+
+    def test_missing_notice_info_svgs_are_ignored(self):
+        notice_svg = (
+            "https://bronlinehelpstorage.blob.core.windows.net/content/de/6/help/"
+            "images/notice-symbol-info-alert.svg"
+        )
+
+        class Client:
+            workers = 1
+
+            def get(self, path):
+                return (
+                    '<html><head><link href="/content/notice.css"></head><body>'
+                    f'<img src="{notice_svg}"></body></html>'
+                )
+
+            def get_asset(self, url):
+                if url != "https://help.br-automation.com/content/notice.css":
+                    raise AssertionError(f"Unexpected remote asset request: {url}")
+                return f'.notice {{ background-image: url("{notice_svg}"); }}'.encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as temp:
+            issues = []
+            root = download_help_tree(Client(), Path(temp) / "help", issues)
+            css = (root / "assets" / "content" / "notice.css").read_text(encoding="utf-8")
+            page = (root / HELP_ROOT_PATHS[0]).read_text(encoding="utf-8")
+
+            self.assertIn('url("data:,")', css)
+            self.assertIn('src="data:,"', page)
+            self.assertEqual(issues, [])
+
     def test_parameter_images_are_embedded_and_failures_are_reported(self):
         class Client:
             def get_asset(self, url):

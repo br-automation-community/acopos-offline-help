@@ -39,6 +39,11 @@ NC_TOKEN = re.compile(r"\bnc[A-Z0-9_]+\b")
 HELP_ROUTE = re.compile(r"#/[^/]+/[^/]+/(?P<path>[^?#]+)")
 CSS_URL = re.compile(r"""url\(\s*['"]?([^)'"]+)['"]?\s*\)""", re.IGNORECASE)
 CSS_IMPORT = re.compile(r"""@import\s+['"]([^'"]+)['"]""", re.IGNORECASE)
+BUNDLED_FONT_HOST = "bronlinehelpstorage.blob.core.windows.net"
+BUNDLED_FONT_PATH = re.compile(
+    r"^/content/[^/]+/[^/]+/help/fonts/CourierPrime/"
+    r"(?P<filename>CourierPrime-(?:Regular|Bold|BoldItalic)\.ttf)$"
+)
 
 
 class IdleDotHandler(logging.StreamHandler):
@@ -598,6 +603,8 @@ def download_help_tree(client: HelpClient, output_dir: Path, issues: list[str] |
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     assets: dict[str, Path] = {}
+    bundled_font_urls: dict[str, str] = {}
+    asset_replacements: dict[str, str] = {}
     seen: set[str] = set()
     direct_paths: set[str] = set()
 
@@ -606,7 +613,22 @@ def download_help_tree(client: HelpClient, output_dir: Path, issues: list[str] |
             return
         asset_url = urljoin(base_url, raw_url)
         if asset_url.startswith("https://"):
-            assets.setdefault(asset_url, Path("assets") / Path(unquote(asset_url.split("/", 3)[-1])))
+            parsed_url = urlparse(asset_url)
+            filename = Path(unquote(parsed_url.path)).name.casefold()
+            if filename.endswith(".svg") and "notice-symbol-info" in filename:
+                asset_replacements[asset_url] = "data:,"
+                return
+            font_match = (
+                BUNDLED_FONT_PATH.fullmatch(parsed_url.path)
+                if parsed_url.hostname == BUNDLED_FONT_HOST else None
+            )
+            if font_match:
+                filename = font_match["filename"]
+                assets.setdefault(asset_url, Path("assets") / "fonts" / filename)
+                bundled_font_urls[asset_url] = f"/assets/fonts/{filename}"
+                asset_replacements[asset_url] = f"/assets/fonts/{filename}"
+            else:
+                assets.setdefault(asset_url, Path("assets") / Path(unquote(asset_url.split("/", 3)[-1])))
 
     def add_css_assets(css: str, base_url: str) -> None:
         for css_url in CSS_URL.findall(css) + CSS_IMPORT.findall(css):
@@ -665,13 +687,28 @@ def download_help_tree(client: HelpClient, output_dir: Path, issues: list[str] |
         if not destination.exists():
             destination.parent.mkdir(parents=True, exist_ok=True)
             try:
-                destination.write_bytes(client.get_asset(asset_url))
+                if asset_url in bundled_font_urls:
+                    font_source = Path(__file__).with_name("fonts") / relative_path.name
+                    destination.write_bytes(font_source.read_bytes())
+                else:
+                    destination.write_bytes(client.get_asset(asset_url))
             except Exception as exc:
                 LOG.warning("Asset could not be loaded %s: %s", asset_url, exc)
                 issues.append(f"Asset could not be loaded: {asset_url}")
                 continue
         if destination.suffix.lower() == ".css":
             add_css_assets(destination.read_text(encoding="utf-8", errors="replace"), asset_url)
+    if bundled_font_urls:
+        license_source = Path(__file__).with_name("fonts") / "OFL.txt"
+        license_target = output_dir / "assets" / "fonts" / "OFL.txt"
+        license_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(license_source, license_target)
+    if asset_replacements:
+        for css_file in output_dir.rglob("*.css"):
+            css = css_file.read_text(encoding="utf-8", errors="replace")
+            for asset_url, replacement in asset_replacements.items():
+                css = css.replace(asset_url, replacement)
+            css_file.write_text(css, encoding="utf-8")
     downloaded_paths = set(pages)
     for path, source in pages.items():
         soup = BeautifulSoup(source, "lxml")
@@ -708,7 +745,10 @@ def download_help_tree(client: HelpClient, output_dir: Path, issues: list[str] |
             if asset_url in assets:
                 node[attribute] = Path(__import__("os").path.relpath(output_dir / assets[asset_url], current_file.parent)).as_posix()
         current_file.parent.mkdir(parents=True, exist_ok=True)
-        current_file.write_text(str(soup), encoding="utf-8")
+        page_html = str(soup)
+        for asset_url, replacement in asset_replacements.items():
+            page_html = page_html.replace(asset_url, replacement)
+        current_file.write_text(page_html, encoding="utf-8")
     # Remove local links whose page or fragment was not included in the downloaded tree.
     for current_file in [*output_dir.rglob("*.htm"), *output_dir.rglob("*.html")]:
         soup = BeautifulSoup(current_file.read_text(encoding="utf-8"), "lxml")
