@@ -760,7 +760,7 @@ def render_html(parameters: list[Parameter], lang: str, version: str, constants:
         search = search.lower()
         fields = "".join(f'<tr><th>{html_lib.escape(label)}</th><td>{value}</td></tr>' for label, value in parameter.fields.items())
         missing = f'<p class="missing">{"Details nicht verfügbar" if german else "Details not available"}</p>' if parameter.missing else ""
-        rows.append(f'<details id="param-{parameter.id}" class="param" data-id="{parameter.id}" data-define="{html_lib.escape(parameter.define, quote=True)}" data-title="{html_lib.escape(parameter.title, quote=True)}" data-datatype="{html_lib.escape(parameter.datatype, quote=True)}" data-access="{html_lib.escape(parameter.access, quote=True)}" data-search="{html_lib.escape(search, quote=True)}"><summary>{html_lib.escape(str(parameter.id))} — {html_lib.escape(parameter.datatype)} — {html_lib.escape(parameter.define)}: {html_lib.escape(parameter.title)}</summary><div class="details">{missing}<table><tbody>{fields}</tbody></table>{parameter.description_html}</div></details>')
+        rows.append(f'<details id="param-{parameter.id}" class="param" data-source-path="{html_lib.escape(parameter.source_path, quote=True)}" data-id="{parameter.id}" data-define="{html_lib.escape(parameter.define, quote=True)}" data-title="{html_lib.escape(parameter.title, quote=True)}" data-datatype="{html_lib.escape(parameter.datatype, quote=True)}" data-access="{html_lib.escape(parameter.access, quote=True)}" data-search="{html_lib.escape(search, quote=True)}"><summary>{html_lib.escape(str(parameter.id))} — {html_lib.escape(parameter.datatype)} — {html_lib.escape(parameter.define)}: {html_lib.escape(parameter.title)}</summary><div class="details">{missing}<table><tbody>{fields}</tbody></table>{parameter.description_html}</div></details>')
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     # Keep CSS and search behavior inline so the output works without a web server.
     css = """*{box-sizing:border-box}body{margin:0;background:#f4f1ea;color:#202a2e;font:16px Georgia,serif}header,main{max-width:1100px;margin:auto;padding:28px 20px}header{border-bottom:3px solid #d96c3b}h1{margin:0 0 8px;font:700 2rem 'Trebuchet MS',sans-serif}small{color:#536269}.tools{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0;position:sticky;top:0;background:#f4f1ea;padding:12px 0;z-index:2}input,select,button{font:inherit;padding:10px;border:1px solid #9da8a8;background:#fff}input{flex:1;min-width:220px}button{cursor:pointer;background:#d96c3b;color:white;border-color:#d96c3b}.param{background:white;border:1px solid #cad1cf;margin:8px 0}.param summary{cursor:pointer;padding:12px;font-family:'Trebuchet MS',sans-serif;font-weight:bold}.details{padding:0 14px 16px}.details table{border-collapse:collapse;width:100%;margin:8px 0}.details th,.details td{border-bottom:1px solid #e1e5e3;padding:7px;text-align:left;vertical-align:top}.details th{width:190px;color:#536269}.missing{color:#b44724;font-style:italic}.hidden{display:none}@media(max-width:600px){body{font-size:15px}header,main{padding:20px 12px}.tools>*{width:100%}.details th{width:35%}}"""
@@ -891,7 +891,7 @@ def render_errors(
             details = f'<h2>{"Beschreibung" if german else "Description"}</h2><p>{description}</p>'
         description_filter = html_lib.escape(plain_html_text(details).casefold(), quote=True)
         rows.append(
-            f'<details id="error-{index}" class="error" data-error-number="{number_filter}" '
+            f'<details id="error-{index}" class="error" data-source-path="{html_lib.escape(error.source_path, quote=True)}" data-source-number="{html_lib.escape(error.number, quote=True)}" data-error-number="{number_filter}" '
             f'data-error-text="{text_filter}" data-severity="{severity_filter}" '
             f'data-description="{description_filter}"><summary><span class="number">'
             f'{html_lib.escape(error.code)} [{html_lib.escape(error.number)}]</span>'
@@ -1012,41 +1012,13 @@ def rewrite_help_parameter_links(
         issues.append(message)
 
 
-def main() -> int:
-    """Parse CLI options, download help content, and write generated output.
-
-    Returns:
-        Process exit code: 0 for success, 1 for a fatal overview/constants failure,
-        or 2 when more than five percent of parameter detail pages are missing.
-    """
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-o", "--output", type=Path)
-    parser.add_argument("--lang", default="EN"); 
-    parser.add_argument("--version", default="6"); 
-    parser.add_argument("--workers", type=int, default=8); 
-    parser.add_argument("--delay", type=float, default=0.1); 
-    parser.add_argument("--cache-dir", type=Path, default=Path(".cache")); 
-    parser.add_argument("--no-cache", action="store_true"); 
-    parser.add_argument("--refresh", action="store_true"); 
-    parser.add_argument("--limit", type=int); 
-    parser.add_argument("-v", "--verbose", action="store_true")
-    args = parser.parse_args()
-    if args.output is None:
-        filename = "acopos_reference_de.html" if args.lang.upper() == "DE" else "acopos_reference.html"
-        args.output = Path("build") / filename
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s: %(message)s",
-        handlers=[IdleDotHandler()],
-    )
-    client = HelpClient(args.lang, args.version, args.cache_dir, not args.no_cache, args.refresh, max(0, args.delay), args.workers)
+def generate_language(args: argparse.Namespace, lang: str) -> tuple[dict[str, bytes], list[str], bool]:
+    """Generate one language's virtual files and report incomplete parameters."""
+    client = HelpClient(lang, args.version, args.cache_dir, not args.no_cache, args.refresh, max(0, args.delay), args.workers)
     with tempfile.TemporaryDirectory(prefix="acopos-help-") as temp_dir:
         issues: list[str] = []
-        try:
-            constants = parse_constants(client.get("libraries/ncglobal/dataconst/ncconstants.html"))
-            refs = parse_overview(client.get("ncsoftware/acp10_parameter/acp10_parameter_nach_nummern.htm"))
-        except Exception as exc:
-            LOG.error("Help, overview or constants could not be loaded: %s", exc); return 1
+        constants = parse_constants(client.get("libraries/ncglobal/dataconst/ncconstants.html"))
+        refs = parse_overview(client.get("ncsoftware/acp10_parameter/acp10_parameter_nach_nummern.htm"))
         refs = refs[:args.limit] if args.limit else refs
         param_ids = {Path(ref.source_path).name: ref.id for ref in refs}
         parameters: list[Parameter] = []
@@ -1064,10 +1036,7 @@ def main() -> int:
                     parameter = Parameter(ref.id, ref.define, ref.title, ref.datatype, "", ref.source_path, missing=True)
                 parameters.append(parameter)
         extra_paths = parameter_help_paths(parameters, param_ids)
-        try:
-            help_dir = download_help_tree(client, Path(temp_dir) / "acopos_help", issues, extra_paths)
-        except Exception as exc:
-            LOG.error("Help, overview or constants could not be loaded: %s", exc); return 1
+        help_dir = download_help_tree(client, Path(temp_dir) / "acopos_help", issues, extra_paths)
         downloaded_extra = {path for path in extra_paths if (help_dir / path).is_file()}
         for index, parameter in enumerate(parameters):
             try:
@@ -1087,17 +1056,55 @@ def main() -> int:
             "acopos_help/" + path.relative_to(help_dir).as_posix(): path.read_bytes()
             for path in help_dir.rglob("*") if path.is_file()
         }
-        parameter_html = render_html(parameters, args.lang, args.version, constants)
+        parameter_html = render_html(parameters, lang, args.version, constants)
         parameter_html = localize_parameter_images(parameter_html, client, files, issues)
         files["acopos_parameters.html"] = parameter_html.encode("utf-8")
-        files["acopos_errors.html"] = render_errors(errors, args.lang, args.version, virtual_help, Path("acopos_errors.html")).encode("utf-8")
-        files["nc_constants.html"] = render_constants(constants, args.lang, args.version).encode("utf-8")
+        files["acopos_errors.html"] = render_errors(errors, lang, args.version, virtual_help, Path("acopos_errors.html")).encode("utf-8")
+        files["nc_constants.html"] = render_constants(constants, lang, args.version).encode("utf-8")
         rewrite_help_parameter_links(files, param_ids, issues)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(render_offline_reference(files, args.lang, issues), encoding="utf-8")
-        LOG.info("%s written with %d parameters, %d errors, %d constants and %d resources", args.output, len(parameters), len(errors), len(constants), len(files))
-    # Exit code 2 flags output where more than five percent of detail pages failed.
-    return 2 if parameters and missing / len(parameters) > 0.05 else 0
+        LOG.info("%s: %d parameters, %d errors, %d constants and %d resources", lang, len(parameters), len(errors), len(constants), len(files))
+        return files, issues, bool(parameters and missing / len(parameters) > 0.05)
+
+
+def main() -> int:
+    """Generate the bilingual offline reference."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-o", "--output", type=Path, default=Path("build") / "acopos_reference.html")
+    parser.add_argument("--version", default="6")
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--delay", type=float, default=0.1)
+    parser.add_argument("--cache-dir", type=Path, default=Path(".cache"))
+    parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument("--refresh", action="store_true")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    try:
+        args = parser.parse_args()
+    except SystemExit as exc:
+        if exc.code == 2:
+            return 1
+        raise
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s: %(message)s",
+        handlers=[IdleDotHandler()],
+    )
+    files: dict[str, bytes] = {}
+    issues: list[str] = []
+    incomplete = False
+    for lang in ("EN", "DE"):
+        try:
+            localized, language_issues, language_incomplete = generate_language(args, lang)
+        except Exception as exc:
+            LOG.error("%s help, overview or constants could not be loaded: %s", lang, exc)
+            return 1
+        files.update({f"{lang.lower()}/{path}": content for path, content in localized.items()})
+        issues.extend(f"{lang}: {issue}" for issue in language_issues)
+        incomplete = incomplete or language_incomplete
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(render_offline_reference(files, issues=issues, version=args.version), encoding="utf-8")
+    LOG.info("%s written (%d bytes)", args.output, args.output.stat().st_size)
+    return 2 if incomplete else 0
 
 
 if __name__ == "__main__":

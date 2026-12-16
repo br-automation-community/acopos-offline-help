@@ -3,9 +3,8 @@
 ## 1. Purpose
 
 A Python script (`sources/generate_acopos_parameter_list.py`) downloads ACOPOS documentation from the B&R
-Automation Help (version 6, language EN by default; both are configurable), enriches it, and
-generates one searchable HTML file (`build/acopos_reference.html` by default, or
-`build/acopos_reference_de.html` for German) containing parameter and error lists
+Automation Help (version 6 by default, configurable), downloads both EN and DE, enriches them, and
+generates one searchable HTML file (`build/acopos_reference.html` by default) containing both languages' parameter and error lists
 and local copies of the sections "ACOPOS drive functions" and "ACOPOS Error Texts", including
 their HTML, CSS, JavaScript, and images.
 
@@ -67,7 +66,7 @@ The link text follows this pattern:
 <ID> - <data type> - <define>: <title>
 ```
 
-The language and version segments in links vary with the selected `--lang` and `--version` values;
+The language and version segments in links vary with the active language and selected `--version` value;
 the examples in this section use EN/version 6.
 
 The data type may contain additional information and spaces, e.g. `DINT (internal I4+R4)`.
@@ -188,7 +187,7 @@ All values that do not originate from the HTML (title, define, IDs) are escaped 
 ### 6.1 Hard Requirements
 
 - **One searchable HTML file**: `acopos_reference.html` embeds the parameter list, error list and
-  local help in a compressed archive. Identical resource contents are stored only once.
+  local help in English and German in a compressed archive. Identical resource contents are stored only once across both languages.
 - Current Microsoft Edge and Google Chrome open the file directly without a server or additional
   files. Links outside the included help sections require a connection. Failed downloads and
   unavailable resources are reported.
@@ -201,6 +200,18 @@ All values that do not originate from the HTML (title, define, IDs) are escaped 
 The parameter list, error list, NC constants and drive help are selected using tab-styled
 navigation buttons. The active button follows the displayed page, including internal links and
 browser history.
+
+A DE/EN control is always available at the top right. On first opening it selects German for a
+German browser language and English otherwise; subsequent choices are stored where possible.
+Switching retains the current page, search/filter values and open entries where corresponding
+content exists. If the page or an open entry is unavailable in the requested language, the switch
+is rejected with a notice. Links and history identify both language and location.
+
+Right-clicking opens a context menu to copy the original Automation Help URL or open it in a new tab
+of the current browser. Within a parameter or error entry the source is that entry's original page;
+elsewhere in a list it is the original overview, and NC constants use the original constants page.
+Embedded help pages map to their original source paths. URLs use the active language and help version.
+Missing source paths and clipboard errors are reported. Opening original pages requires connectivity.
 
 ```
 Header       : title, generation date, source version, number of parameters
@@ -274,16 +285,14 @@ the description instead of being assigned a numeric value.
   constants, parse errors, and failed pages.
 - **Robustness**: individual failed detail pages do not cause an abort; the parameter is included
   with the note "details not available". Exit code 0 on success,
-  1 on abort (overview or constants not loadable), 2 if > 5 % of the detail pages are missing.
+  1 on invalid arguments or fatal failure in either language, 2 if > 5 % of the detail pages are missing in either language.
 
 ## 8. CLI
 
 ```
 python sources/generate_acopos_parameter_list.py [options]
 
-  -o, --output PATH      Output file (default: build/acopos_reference.html,
-                         or build/acopos_reference_de.html for --lang DE)
-      --lang CODE        Language code for the API (default: EN)
+  -o, --output PATH      Output file (default: build/acopos_reference.html)
       --version VER      Help version (default: 6)
       --workers N        Parallel downloads (default: 8)
       --delay SEC        Delay per request (default: 0.1)
@@ -310,7 +319,8 @@ python sources/generate_acopos_parameter_list.py [options]
 | `render_errors(errors, lang, version)` | Generate the searchable error-list HTML document |
 | `sources/offline_bundle.py` | Compress, deduplicate, and embed the virtual files in one HTML document |
 | `sources/offline_viewer.js` | Open the embedded lists and help resources in the browser |
-| `main()` | Parse CLI options and run the generator |
+| `generate_language(args, lang)` | Generate one language's virtual files and issues |
+| `main()` | Parse CLI options and bundle both languages into one file |
 
 Data classes:
 
@@ -366,7 +376,6 @@ class Parameter:
 ## 11. Legal Notice
 
 The contents originate from the B&R Automation Help and are protected by copyright.
-The generated file identifies B&R Automation Help and the selected version in its header; it does
-not currently provide a direct source link there. It is intended exclusively for personal or
-internal use.
+The generated file identifies B&R Automation Help and the selected version in its header. Its
+context menu provides links to original pages. It is intended exclusively for personal or internal use.
 Redistribution is only permitted with the consent of B&R.

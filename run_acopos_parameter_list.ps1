@@ -92,15 +92,8 @@ if ($generatorExitCode -ne 1) {
     $shell = $null
     try {
         $outputPath = $null
-        $language = 'EN'
         for ($i = 0; $i -lt $ScriptArgs.Count; $i++) {
-            if ($ScriptArgs[$i] -match '^--l(?:a(?:n(?:g)?)?)$' -and $i + 1 -lt $ScriptArgs.Count) {
-                $language = $ScriptArgs[++$i]
-            }
-            elseif ($ScriptArgs[$i] -match '^--l(?:a(?:n(?:g)?)?)=(.*)$') {
-                $language = $Matches[1]
-            }
-            elseif (($ScriptArgs[$i] -eq '-o' -or $ScriptArgs[$i] -match '^--o(?:u(?:t(?:p(?:u(?:t)?)?)?)?)?$') -and $i + 1 -lt $ScriptArgs.Count) {
+            if (($ScriptArgs[$i] -eq '-o' -or $ScriptArgs[$i] -match '^--o(?:u(?:t(?:p(?:u(?:t)?)?)?)?)?$') -and $i + 1 -lt $ScriptArgs.Count) {
                 $outputPath = $ScriptArgs[++$i]
             }
             elseif ($ScriptArgs[$i] -match '^--o(?:u(?:t(?:p(?:u(?:t)?)?)?)?)?=(.*)$' -or $ScriptArgs[$i] -match '^-o(.+)$') {
@@ -108,7 +101,7 @@ if ($generatorExitCode -ne 1) {
             }
         }
         if ($null -eq $outputPath) {
-            $outputPath = if ($language -ieq 'DE') { 'build\acopos_reference_de.html' } else { 'build\acopos_reference.html' }
+            $outputPath = 'build\acopos_reference.html'
         }
         if (-not [IO.Path]::IsPathRooted($outputPath)) {
             $outputPath = Join-Path $root $outputPath

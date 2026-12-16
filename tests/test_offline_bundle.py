@@ -26,7 +26,7 @@ from offline_bundle import build_archive, render_offline_reference
 
 @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"), "Windows PowerShell is required")
 class LauncherTests(unittest.TestCase):
-    def test_shortcut_target_follows_language_and_explicit_output(self):
+    def test_shortcut_target_follows_default_and_explicit_output(self):
         project = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -36,11 +36,8 @@ class LauncherTests(unittest.TestCase):
             subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")], check=True)
             cases = [
                 ([], "build/acopos_reference.html"),
-                (["--lang", "DE"], "build/acopos_reference_de.html"),
-                (["--lang=de"], "build/acopos_reference_de.html"),
-                (["--lang", "DE", "--lang=EN"], "build/acopos_reference.html"),
-                (["--lang", "DE", "--output=custom.html"], "custom.html"),
-                (["--lang=DE", "-ocustom.html"], "custom.html"),
+                (["--output=custom.html"], "custom.html"),
+                (["-ocustom.html"], "custom.html"),
             ]
             for arguments, expected in cases:
                 with self.subTest(arguments=arguments):
@@ -53,6 +50,30 @@ class LauncherTests(unittest.TestCase):
 
 
 class BundleTests(unittest.TestCase):
+    def test_bilingual_generator_fatal_failure_preserves_existing_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "reference.html"
+            output.write_text("previous output", encoding="utf-8")
+            with patch.object(generator, "generate_language", side_effect=[({}, [], False), RuntimeError("DE failed")]), \
+                 patch.object(generator, "IdleDotHandler", return_value=logging.NullHandler()), \
+                 patch("sys.argv", ["generator", "--output", str(output)]):
+                self.assertEqual(generator.main(), 1)
+            self.assertEqual(output.read_text(encoding="utf-8"), "previous output")
+
+    def test_bilingual_generator_reports_incomplete_either_language(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "reference.html"
+            with patch.object(generator, "generate_language", side_effect=[
+                ({"test.html": b"same"}, [], False),
+                ({"test.html": b"same"}, ["missing"], True),
+            ]), patch.object(generator, "IdleDotHandler", return_value=logging.NullHandler()), \
+                 patch("sys.argv", ["generator", "--output", str(output)]):
+                self.assertEqual(generator.main(), 2)
+            soup = BeautifulSoup(output.read_text(encoding="utf-8"), "lxml")
+            archive = json.loads(soup.select_one("#archive").string)
+            self.assertEqual(archive["files"]["en/test.html"]["hash"], archive["files"]["de/test.html"]["hash"])
+            self.assertIn("DE: missing", soup.select_one("#warnings-dialog").get_text())
+
     def test_constants_are_not_expanded_in_parameter_text_but_values_remain_searchable(self):
         constants = {"ncSWITCH_ON": NcConstant("ncSWITCH_ON", "UINT", "0x0102", 258, "Switch on")}
         content = sanitize_and_enrich("<p>Use ncSWITCH_ON.</p>", constants, {})
@@ -136,9 +157,14 @@ class BundleTests(unittest.TestCase):
                 self.assertEqual(generator.main(), 0)
             soup = BeautifulSoup(output.read_text(encoding="utf-8"), "lxml")
             archive = json.loads(soup.select_one("#archive").string)
-            self.assertIn("acopos_help/" + destination, archive["files"])
-            self.assertNotIn("acopos_help/" + missing, archive["files"])
-            entry = archive["files"]["acopos_parameters.html"]
+            for language in ("en", "de"):
+                self.assertIn(language + "/acopos_help/" + destination, archive["files"])
+                self.assertNotIn(language + "/acopos_help/" + missing, archive["files"])
+            self.assertEqual(
+                archive["files"]["en/acopos_help/" + destination]["hash"],
+                archive["files"]["de/acopos_help/" + destination]["hash"],
+            )
+            entry = archive["files"]["en/acopos_parameters.html"]
             document = gzip.decompress(base64.b64decode(archive["data"][entry["hash"]]))
             links = BeautifulSoup(document, "lxml").select("#param-1 a")
             self.assertEqual(links[0]["href"], "acopos_help/" + destination)
@@ -153,17 +179,14 @@ class BundleTests(unittest.TestCase):
                      patch("sys.argv", ["generator", "--delay", "0"]):
                     self.assertEqual(generator.main(), 0)
                 self.assertTrue((Path(temp) / "build" / "acopos_reference.html").is_file())
-                with patch.object(generator, "HelpClient", Client), \
-                     patch.object(generator, "IdleDotHandler", return_value=logging.NullHandler()), \
-                     patch("sys.argv", ["generator", "--lang=de", "--delay", "0"]):
-                    self.assertEqual(generator.main(), 0)
-                self.assertTrue((Path(temp) / "build" / "acopos_reference_de.html").is_file())
                 custom_output = Path(temp) / "custom.html"
                 with patch.object(generator, "HelpClient", Client), \
                      patch.object(generator, "IdleDotHandler", return_value=logging.NullHandler()), \
-                     patch("sys.argv", ["generator", "--lang", "DE", "-o", str(custom_output), "--delay", "0"]):
+                     patch("sys.argv", ["generator", "-o", str(custom_output), "--delay", "0"]):
                     self.assertEqual(generator.main(), 0)
                 self.assertTrue(custom_output.is_file())
+                with patch("sys.argv", ["generator", "--lang", "DE"]):
+                    self.assertEqual(generator.main(), 1)
             finally:
                 os.chdir(previous_directory)
 

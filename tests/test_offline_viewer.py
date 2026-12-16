@@ -22,6 +22,139 @@ else:
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
 class ParameterPreviewTests(unittest.TestCase):
+    def test_bilingual_switch_and_original_context_menu(self):
+        browsers = [
+            path for path in (
+                Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+                Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            ) if path.is_file()
+        ]
+        if not browsers:
+            self.skipTest("Edge or Chrome is not installed")
+        help_root = "acopos_help/ncsoftware/acp10_drivefunctions/acopos_index.html"
+        files = {}
+        for language in ("en", "de"):
+            parameter = Parameter(334, "CMD_PHASING", "Alpha", "UINT", "RW",
+                                  f"ncsoftware/acp10_parameter/html/{language}_parameter.htm")
+            errors = [
+                ErrorEntry("-10", "10", "First", "Error", "", source_path="ncsoftware/acp10_errortext/html/10.htm"),
+                ErrorEntry("-20", "20", "Second", "Error", "", source_path="ncsoftware/acp10_errortext/html/20.htm"),
+            ]
+            if language == "de":
+                errors = errors[1:]
+            localized = {
+                "acopos_parameters.html": render_html([parameter], language, "6").encode(),
+                "acopos_errors.html": render_errors(errors, language, "6").encode(),
+                "nc_constants.html": render_constants({}, language, "6").encode(),
+                help_root: f"<h1>{language} help</h1>".encode(),
+            }
+            if language == "en":
+                localized["acopos_help/ncsoftware/acp10_drivefunctions/only-en.html"] = b'<h1 id="section">Only EN</h1>'
+            files.update({language + "/" + path: content for path, content in localized.items()})
+
+        with tempfile.TemporaryDirectory() as temp, sync_playwright() as playwright:
+            output = Path(temp) / "reference.html"
+            output.write_text(render_offline_reference(
+                files, issues=["EN: Help page could not be loaded: example.html"], version="7"
+            ), encoding="utf-8")
+            for executable in browsers:
+                with self.subTest(browser=executable.name):
+                    browser = playwright.chromium.launch(executable_path=str(executable), headless=True)
+                    context = browser.new_context(locale="en-US", offline=True)
+                    page = context.new_page()
+                    try:
+                        page.goto(output.as_uri())
+                        frame = page.frame_locator("#viewer")
+                        frame.locator("#param-334").wait_for()
+                        page.evaluate("""() => {
+                          window.copiedURL = null;
+                          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+                            writeText: async value => { window.copiedURL = value; }
+                          }});
+                          window.open = (url, target, features) => { window.openedURL = [url, target, features]; };
+                        }""")
+                        frame.locator("#search").fill("Alpha")
+                        frame.locator("h1").click(button="right")
+                        page.locator("#copy-original").click()
+                        self.assertEqual(page.evaluate("window.copiedURL"),
+                            "https://help.br-automation.com/#/en/7/ncsoftware/acp10_parameter/acp10_parameter_nach_nummern.htm")
+                        frame.locator("#param-334 summary").click()
+                        frame.locator("#param-334 summary").click(button="right")
+                        page.locator("#copy-original").click()
+                        self.assertEqual(page.evaluate("window.copiedURL"),
+                            "https://help.br-automation.com/#/en/7/ncsoftware/acp10_parameter/html/en_parameter.htm")
+
+                        page.locator("#language").click()
+                        page.locator('html[lang="de"]').wait_for()
+                        frame.locator('html[lang="de"] #param-334').wait_for()
+                        self.assertIn("Hilfeseite konnte nicht geladen werden", page.locator("#warnings-dialog li").text_content())
+                        self.assertEqual(frame.locator("#search").input_value(), "Alpha")
+                        self.assertTrue(frame.locator("#param-334").evaluate("(row) => row.open"))
+                        frame.locator("#param-334 summary").click(button="right")
+                        page.locator("#open-original").click()
+                        self.assertEqual(page.evaluate("window.openedURL"), [
+                            "https://help.br-automation.com/#/de/7/ncsoftware/acp10_parameter/html/de_parameter.htm",
+                            "_blank", "noopener,noreferrer",
+                        ])
+                        page.go_back()
+                        page.locator('html[lang="en"]').wait_for()
+                        frame.locator('html[lang="en"] #param-334').wait_for()
+
+                        page.locator('button[data-page="acopos_errors.html"]').click()
+                        frame.locator("#error-1 summary").click()
+                        page.locator("#language").click()
+                        frame.locator('html[lang="de"] #error-0').wait_for()
+                        self.assertTrue(frame.locator("#error-0").evaluate("(row) => row.open"))
+                        frame.locator("#error-0 summary").click(button="right")
+                        page.locator("#copy-original").click()
+                        self.assertEqual(page.evaluate("window.copiedURL"),
+                            "https://help.br-automation.com/#/de/7/ncsoftware/acp10_errortext/html/20.htm")
+
+                        page.go_back()
+                        frame.locator('html[lang="en"] #error-0').wait_for()
+                        frame.locator("#error-1 summary").click()
+                        frame.locator("#error-0 summary").click()
+                        page.locator("#language").click()
+                        page.wait_for_function("document.querySelector('#error').textContent.includes('unavailable')")
+                        self.assertEqual(page.locator("html").get_attribute("lang"), "en")
+
+                        page.goto(output.as_uri() + "#offline=" + quote(
+                            "en/acopos_help/ncsoftware/acp10_drivefunctions/only-en.html#section", safe=""))
+                        page.reload()
+                        frame.get_by_role("heading", name="Only EN").wait_for()
+                        page.locator("#language").click()
+                        self.assertEqual(page.locator("html").get_attribute("lang"), "en")
+                        self.assertIn("unavailable", page.locator("#error").inner_text())
+
+                        page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', {
+                          configurable: true, value: { writeText: async () => { throw new Error('denied'); } }
+                        })""")
+                        frame.get_by_role("heading", name="Only EN").click(button="right")
+                        page.locator("#copy-original").click()
+                        self.assertIn("denied", page.locator("#error").inner_text())
+                        page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', {
+                          configurable: true, value: { writeText: async value => { window.copiedURL = value; } }
+                        })""")
+                        frame.get_by_role("heading", name="Only EN").click(button="right")
+                        page.locator("#copy-original").click()
+                        self.assertEqual(page.evaluate("window.copiedURL"),
+                            "https://help.br-automation.com/#/en/7/ncsoftware/acp10_drivefunctions/only-en.html#section")
+                    finally:
+                        context.close()
+                    german_context = browser.new_context(locale="de-DE", offline=True)
+                    try:
+                        german_page = german_context.new_page()
+                        german_page.goto(output.as_uri())
+                        german_page.frame_locator("#viewer").locator('html[lang="de"] #param-334').wait_for()
+                        german_page.locator("#language").click()
+                        german_page.frame_locator("#viewer").locator('html[lang="en"] #param-334').wait_for()
+                        reopened = german_context.new_page()
+                        reopened.goto(output.as_uri())
+                        reopened.frame_locator("#viewer").locator('html[lang="en"] #param-334').wait_for()
+                    finally:
+                        german_context.close()
+                        browser.close()
+
     def test_tab_navigation_tracks_displayed_page(self):
         browsers = [
             Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),

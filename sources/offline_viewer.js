@@ -19,11 +19,60 @@
     error.style.overflow = "auto";
     error.style.flexShrink = "0";
 
+    const translations = [
+      ["Help page could not be loaded: ", "Hilfeseite konnte nicht geladen werden: "],
+      ["Asset could not be loaded: ", "Ressource konnte nicht geladen werden: "],
+      ["Help link target missing: ", "Ziel des Hilfelinks fehlt: "],
+      ["Help fragment missing: ", "Abschnitt der Hilfeseite fehlt: "],
+      ["Parameter image could not be loaded: ", "Parameterbild konnte nicht geladen werden: "],
+      ["Parameter details missing: ", "Parameterdetails fehlen: "],
+      ["Parameter link not present in the list; using search: ", "Parameterlink nicht in der Liste; Suche wird verwendet: "],
+      ["The corresponding page or entry is unavailable in the selected language.", "Die entsprechende Seite oder der Eintrag ist in der gewählten Sprache nicht verfügbar."],
+      ["Original URL copied.", "Original-URL kopiert."],
+      ["Original URL is unavailable for this page.", "Für diese Seite ist keine Original-URL verfügbar."],
+      ["Could not copy the original URL: ", "Original-URL konnte nicht kopiert werden: "],
+      ["Language preference could not be saved: ", "Sprachauswahl konnte nicht gespeichert werden: "],
+      ["Language preference is unavailable: ", "Sprachauswahl ist nicht verfügbar: "],
+      ["A filter value is unavailable in this language.", "Ein Filterwert ist in dieser Sprache nicht verfügbar."],
+      ["Missing archive page: ", "Archivseite fehlt: "],
+      ["Missing archive resource: ", "Archivressource fehlt: "],
+      ["Missing archive data for: ", "Archivdaten fehlen für: "],
+      ["Cannot open archive: ", "Archiv kann nicht geöffnet werden: "],
+      ["Cannot open fragment ", "Abschnitt kann nicht geöffnet werden: "],
+      ["Fragment not found: ", "Abschnitt nicht gefunden: "],
+      ["Circular stylesheet import: ", "Zyklischer Stylesheet-Import: "],
+      ["Cannot load ", "Laden fehlgeschlagen: "],
+      ["Cannot open ", "Öffnen fehlgeschlagen: "],
+      ["Cannot show parameter preview: ", "Parametervorschau kann nicht angezeigt werden: "],
+      ["Parameter not found: ", "Parameter nicht gefunden: "],
+      ["External URL unavailable offline: ", "Externe URL offline nicht verfügbar: "],
+      ["Invalid offline URL: ", "Ungültige Offline-URL: "],
+      ["Embedded navigation is unavailable offline.", "Eingebettete Navigation ist offline nicht verfügbar."],
+      ["Embedded frames and objects are unavailable offline.", "Eingebettete Frames und Objekte sind offline nicht verfügbar."],
+      ["Forms cannot submit in the offline viewer.", "Formulare können im Offline-Viewer nicht gesendet werden."],
+      ["Opening non-HTML resource: ", "Ressource ohne HTML wird geöffnet: "],
+      ["Invalid saved offline location.", "Gespeicherte Offline-Adresse ist ungültig."],
+      ["Invalid page.", "Ungültige Seite."]
+    ];
+    function translateMessage(message, target) {
+      const prefix = /^(?:EN|DE): /.exec(message);
+      const head = prefix ? prefix[0] : "";
+      let text = message.slice(head.length);
+      for (const [en, de] of translations) {
+        const from = target === "de" ? en : de;
+        const to = target === "de" ? de : en;
+        if (text.startsWith(from)) {
+          text = to + text.slice(from.length);
+          break;
+        }
+      }
+      return head + text;
+    }
     const notices = new Set();
     const missingResources = new Set();
     function notice(message) {
-      notices.add(message);
-      error.textContent = Array.from(notices).join("\n");
+      notices.add(translateMessage(message, "en"));
+      error.textContent = Array.from(notices, item => translateMessage(item, document.documentElement.lang)).join("\n");
       error.hidden = false;
     }
 
@@ -36,6 +85,58 @@
       notice("Cannot open archive: " + e.message);
       return;
     }
+
+    const bilingual = document.documentElement.dataset.bilingual === "true";
+    const languageButton = document.getElementById("language");
+    const contextMenu = document.getElementById("context-menu");
+    const copyButton = document.getElementById("copy-original");
+    const openButton = document.getElementById("open-original");
+    const labels = {
+      en: { parameters: "Parameters", errors: "Errors", constants: "NC constants", help: "Drive help",
+        copy: "Copy original URL", open: "Open original page", unavailable: "The corresponding page or entry is unavailable in the selected language.",
+        language: "Switch language", copied: "Original URL copied.", clipboard: "Could not copy the original URL: ",
+        source: "Original URL is unavailable for this page.", storage: "Language preference could not be saved: " },
+      de: { parameters: "Parameter", errors: "Fehler", constants: "NC-Konstanten", help: "Antriebshilfe",
+        copy: "Original-URL kopieren", open: "Originalseite öffnen", unavailable: "Die entsprechende Seite oder der Eintrag ist in der gewählten Sprache nicht verfügbar.",
+        language: "Sprache wechseln", copied: "Original-URL kopiert.", clipboard: "Original-URL konnte nicht kopiert werden: ",
+        source: "Für diese Seite ist keine Original-URL verfügbar.", storage: "Sprachauswahl konnte nicht gespeichert werden: " }
+    };
+    let language = document.documentElement.lang === "de" ? "de" : "en";
+    if (bilingual) {
+      try {
+        const saved = localStorage.getItem("acopos-language");
+        language = saved === "de" || saved === "en" ? saved : (navigator.language.toLowerCase().startsWith("de") ? "de" : "en");
+      } catch (e) {
+        notice("Language preference is unavailable: " + e.message);
+        language = navigator.language.toLowerCase().startsWith("de") ? "de" : "en";
+      }
+    }
+
+    function updateLanguage() {
+      document.documentElement.lang = language;
+      document.title = language === "de" ? "ACOPOS Referenz" : "ACOPOS Reference";
+      document.querySelectorAll("[data-i18n]").forEach(node => { node.textContent = labels[language][node.dataset.i18n]; });
+      languageButton.setAttribute("aria-label", labels[language].language);
+      languageButton.title = labels[language].language;
+      languageButton.textContent = language === "de" ? "DE / EN" : "EN / DE";
+      copyButton.textContent = labels[language].copy;
+      openButton.textContent = labels[language].open;
+      const close = warningDialog && warningDialog.querySelector('button[type="submit"]');
+      if (close) close.textContent = language === "de" ? "Schließen" : "Close";
+      const title = document.getElementById("warnings-title");
+      if (title) {
+        const count = title.textContent.match(/\d+$/);
+        title.textContent = (language === "de" ? "Unvollständige Inhalte" : "Incomplete content") + ": " + (count ? count[0] : "");
+        warningButton.title = title.textContent;
+        warningButton.setAttribute("aria-label", title.textContent);
+      }
+      if (warningDialog) warningDialog.querySelectorAll("li").forEach(item => {
+        if (!item.dataset.original) item.dataset.original = item.textContent;
+        item.textContent = translateMessage(item.dataset.original, language);
+      });
+      error.textContent = Array.from(notices, item => translateMessage(item, language)).join("\n");
+    }
+    updateLanguage();
 
     const bytesCache = new Map();
     const urlCache = new Map();
@@ -62,12 +163,13 @@
       }
     }
 
-    function entry(path) {
-      return Object.prototype.hasOwnProperty.call(archive.files, path) && archive.files[path];
+    function entry(path, selectedLanguage = language) {
+      const key = bilingual ? selectedLanguage + "/" + path : path;
+      return Object.prototype.hasOwnProperty.call(archive.files, key) && archive.files[key];
     }
 
-    function bytes(path) {
-      const file = entry(path);
+    function bytes(path, selectedLanguage = language) {
+      const file = entry(path, selectedLanguage);
       if (!file) return Promise.reject(new Error("Missing archive resource: " + path));
       if (!bytesCache.has(file.hash)) {
         bytesCache.set(file.hash, (async () => {
@@ -83,8 +185,8 @@
       return bytesCache.get(file.hash);
     }
 
-    async function text(path) {
-      return new TextDecoder("utf-8").decode(await bytes(path));
+    async function text(path, selectedLanguage = language) {
+      return new TextDecoder("utf-8").decode(await bytes(path, selectedLanguage));
     }
 
     function constantData() {
@@ -149,7 +251,7 @@
       try {
         const file = entry(target.path);
         const css = /\.css$/i.test(target.path) || /^text\/css(?:;|$)/i.test(file.mime || "");
-        const cacheKey = css ? target.path + "\n" + stack.join("\n") : target.path;
+        const cacheKey = language + "\n" + (css ? target.path + "\n" + stack.join("\n") : target.path);
         if (!urlCache.has(cacheKey)) {
           urlCache.set(cacheKey, (async () => {
             const content = css
@@ -176,11 +278,11 @@
     }
 
     function stateURL(path, hash) {
-      return "#offline=" + encodeURIComponent(path + (hash || ""));
+      return "#offline=" + encodeURIComponent((bilingual ? language + "/" : "") + path + (hash || ""));
     }
 
     function saveState(path, hash, replace) {
-      const state = { offlineViewer: true, path, hash: hash || "" };
+      const state = { offlineViewer: true, path, hash: hash || "", language };
       history[replace ? "replaceState" : "pushState"](state, "", stateURL(path, hash));
     }
 
@@ -651,34 +753,176 @@
       return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
     }
 
+    function originalURL(target) {
+      if (!current) return null;
+      const path = current.path;
+      const row = target && target.closest && target.closest("details.param, details.error");
+      let source;
+      let fragment = "";
+      if (row && (path === "acopos_parameters.html" || path === "acopos_errors.html")) {
+        source = row.dataset.sourcePath;
+      } else if (path === "acopos_parameters.html") {
+        source = "ncsoftware/acp10_parameter/acp10_parameter_nach_nummern.htm";
+      } else if (path === "acopos_errors.html") {
+        source = "ncsoftware/acp10_errortext/index.htm";
+      } else if (path === "nc_constants.html") {
+        source = "libraries/ncglobal/dataconst/ncconstants.html";
+      } else if (path.startsWith("acopos_help/")) {
+        source = path.slice("acopos_help/".length);
+        fragment = current.hash;
+      }
+      if (!source || source.startsWith("/") || source.split("/").some(part => !part || part === "." || part === "..") ||
+          /[\\?#:]/.test(source)) return null;
+      const version = document.documentElement.dataset.helpVersion;
+      if (!version) return null;
+      const encodedPath = source.split("/").map(encodeURIComponent).join("/");
+      return "https://help.br-automation.com/#/" + language + "/" + encodeURIComponent(version) + "/" +
+        encodedPath + (fragment ? "#" + encodeURIComponent(decodeURIComponent(fragment.slice(1))) : "");
+    }
+
+    let contextURL = null;
+    function showContextMenu(event, inViewer) {
+      event.preventDefault();
+      try {
+        contextURL = originalURL(event.target);
+      } catch (e) {
+        contextURL = null;
+        notice(labels[language].source + " " + e.message);
+      }
+      copyButton.disabled = openButton.disabled = !contextURL;
+      if (!contextURL) notice(labels[language].source);
+      contextMenu.hidden = false;
+      const frame = inViewer ? viewer.getBoundingClientRect() : { left: 0, top: 0 };
+      contextMenu.style.left = Math.max(0, Math.min(event.clientX + frame.left, window.innerWidth - contextMenu.offsetWidth)) + "px";
+      contextMenu.style.top = Math.max(0, Math.min(event.clientY + frame.top, window.innerHeight - contextMenu.offsetHeight)) + "px";
+      if (contextURL) copyButton.focus();
+    }
+    document.addEventListener("contextmenu", event => showContextMenu(event, false));
+    document.addEventListener("click", event => {
+      if (!contextMenu.contains(event.target)) contextMenu.hidden = true;
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") contextMenu.hidden = true;
+    });
+    copyButton.addEventListener("click", async () => {
+      if (!contextURL) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(contextURL);
+        } else {
+          const input = document.createElement("textarea");
+          input.value = contextURL;
+          input.style.position = "fixed";
+          input.style.opacity = "0";
+          document.body.append(input);
+          let copied;
+          try {
+            input.select();
+            copied = document.execCommand("copy");
+          } finally {
+            input.remove();
+          }
+          if (!copied) throw new Error("Clipboard access denied");
+        }
+        notice(labels[language].copied);
+      } catch (e) {
+        notice(labels[language].clipboard + e.message);
+      }
+      contextMenu.hidden = true;
+    });
+    openButton.addEventListener("click", () => {
+      if (contextURL) window.open(contextURL, "_blank", "noopener,noreferrer");
+      contextMenu.hidden = true;
+    });
+
+    function captureView() {
+      const doc = viewer.contentDocument;
+      if (!doc) return { controls: [], opened: [], scrollY: 0 };
+      const controls = Array.from(doc.querySelectorAll(".tools input, .tools select")).map(node => ({
+        key: node.id ? "#" + node.id : '[data-filter="' + node.dataset.filter + '"]', value: node.value
+      }));
+      const opened = Array.from(doc.querySelectorAll("details.param[open], details.error[open]")).map(node => ({
+        id: node.id, number: node.dataset.sourceNumber
+      }));
+      return { controls, opened, scrollY: doc.defaultView.scrollY };
+    }
+
+    async function switchLanguage(next) {
+      if (!bilingual || !current || next === language) return;
+      if (!entry(current.path, next)) { notice(labels[language].unavailable); return; }
+      languageButton.disabled = true;
+      const previous = current;
+      const previousSequence = sequence;
+      const view = captureView();
+      let hash = current.hash;
+      if (current.path === "acopos_parameters.html" || current.path === "acopos_errors.html") {
+        try {
+          const target = new DOMParser().parseFromString(await text(current.path, next), "text/html");
+          const doc = viewer.contentDocument;
+          const selected = hash && !hash.startsWith("#q=") ? doc.getElementById(decodeURIComponent(hash.slice(1))) : null;
+          const requested = selected && selected.matches("details.param,details.error")
+            ? [...view.opened, { id: selected.id, number: selected.dataset.sourceNumber }] : view.opened;
+          for (const item of requested) {
+            const counterpart = item.number
+              ? Array.from(target.querySelectorAll("details.error")).find(row => row.dataset.sourceNumber === item.number)
+              : target.getElementById(item.id);
+            if (!counterpart) {
+              languageButton.disabled = false;
+              notice(labels[language].unavailable);
+              return;
+            }
+            if (selected && item.id === selected.id) hash = "#" + counterpart.id;
+            item.id = counterpart.id;
+          }
+        } catch (e) {
+          languageButton.disabled = false;
+          notice(labels[language].unavailable + " " + e.message);
+          return;
+        }
+      }
+      if (current !== previous || sequence !== previousSequence) {
+        return;
+      }
+      language = next;
+      parameterDocument = constantsDocument = undefined;
+      updateLanguage();
+      try { localStorage.setItem("acopos-language", language); }
+      catch (e) { notice(labels[language].storage + e.message); }
+      await navigate(current.path, hash, { view });
+    }
+    languageButton.addEventListener("click", () => switchLanguage(language === "de" ? "en" : "de"));
+    languageButton.hidden = !bilingual;
+
     async function navigate(path, hash = "", options = {}) {
-      const id = ++sequence;
       if (!entry(path)) {
         notice("Missing archive page: " + path);
         return;
       }
-      if (current && current.path === path && hash !== current.hash && !hash.startsWith("#q=")) {
+      if (!languageButton.disabled && current && current.language === language && current.path === path && hash !== current.hash && !hash.startsWith("#q=")) {
         current.hash = hash;
         if (!options.pop) saveState(path, hash, false);
         scrollToHash(hash);
         return;
       }
+      const id = ++sequence;
       try {
+        languageButton.disabled = true;
         const file = entry(path);
         if (!/\.(?:html?|xhtml)$/i.test(path) && !/^text\/html/i.test(file.mime || "")) {
           notice("Opening non-HTML resource: " + path);
           const url = await resource(path, path.startsWith("/") ? path : "/" + path);
           if (id !== sequence) return;
-          current = { path, hash };
+          current = { path, hash, language };
           selectPage(path);
           if (!options.pop) saveState(path, hash, false);
           viewer.removeAttribute("srcdoc");
           viewer.src = url + hash;
+          languageButton.disabled = false;
           return;
         }
         const [html, constants] = await Promise.all([prepare(path, hash), constantData()]);
         if (id !== sequence) return;
-        current = { path, hash };
+        current = { path, hash, language };
         selectPage(path);
         if (!options.pop) saveState(path, hash, !!options.replace);
         viewer.onload = () => {
@@ -687,12 +931,38 @@
               ? installConstantPreviews(viewer.contentDocument, constants)
               : () => {};
             installParameterPreviews(viewer.contentDocument, decorateConstants);
+            viewer.contentDocument.addEventListener("contextmenu", event => showContextMenu(event, true));
+            viewer.contentDocument.addEventListener("click", () => { contextMenu.hidden = true; });
+            viewer.contentDocument.addEventListener("keydown", event => {
+              if (event.key === "Escape") contextMenu.hidden = true;
+            });
+            if (options.view) {
+              for (const control of options.view.controls) {
+                const node = viewer.contentDocument.querySelector(control.key);
+                if (!node) continue;
+                node.value = control.value;
+                if (control.value && node.value !== control.value) {
+                  notice(language === "de" ? "Ein Filterwert ist in dieser Sprache nicht verfügbar." :
+                    "A filter value is unavailable in this language.");
+                }
+                node.dispatchEvent(new viewer.contentWindow.Event(node.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+              }
+              for (const item of options.view.opened) {
+                const node = viewer.contentDocument.getElementById(item.id);
+                if (node) node.open = true;
+              }
+              viewer.contentWindow.scrollTo(0, options.view.scrollY);
+            }
             scrollToHash(hash);
+            languageButton.disabled = false;
           }
         };
         viewer.srcdoc = html;
       } catch (e) {
-        if (id === sequence) notice("Cannot open " + path + ": " + e.message);
+        if (id === sequence) {
+          languageButton.disabled = false;
+          notice("Cannot open " + path + ": " + e.message);
+        }
       }
     }
 
@@ -706,7 +976,14 @@
     });
     window.addEventListener("popstate", event => {
       const state = event.state;
-      if (state && state.offlineViewer) navigate(state.path, state.hash, { pop: true });
+      if (state && state.offlineViewer) {
+        if (bilingual && (state.language === "de" || state.language === "en") && state.language !== language) {
+          language = state.language;
+          parameterDocument = constantsDocument = undefined;
+          updateLanguage();
+        }
+        navigate(state.path, state.hash, { pop: true });
+      }
     });
     window.addEventListener("unload", () => objectURLs.forEach(url => URL.revokeObjectURL(url)));
 
@@ -714,7 +991,13 @@
     let initialHash = "";
     if (location.hash.startsWith("#offline=")) {
       try {
-        const saved = decodeURIComponent(location.hash.slice(9));
+        let saved = decodeURIComponent(location.hash.slice(9));
+        const savedLanguage = /^(de|en)\//.exec(saved);
+        if (bilingual && savedLanguage) {
+          language = savedLanguage[1];
+          saved = saved.slice(3);
+          updateLanguage();
+        }
         const target = resolve("", saved);
         if (!target.error && !target.embedded) {
           initial = target.path;

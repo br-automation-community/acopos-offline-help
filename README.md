@@ -4,7 +4,7 @@
 
 Builds an offline ACOPOS reference from the B&R Automation Help: one self-contained HTML file
 containing searchable parameter and error lists and local copies of the "ACOPOS drive functions"
-and "ACOPOS Error Texts" sections. API responses are cached locally by default.
+and "ACOPOS Error Texts" sections in English and German. API responses are cached locally by default.
 
 The online help spreads the information across more than 1000 individual pages, is only usable
 while online, and shows NC constants without their numeric values. This tool collects and enriches
@@ -29,6 +29,10 @@ content.
 - A searchable NC constants table with decimal and hexadecimal values
 - A separate searchable error list with full descriptions, reactions, and remedies displayed inline;
   filterable by error number, error text, severity, and detail content
+- Switch between German and English using the button at the top right. The current page, open
+  entries and search filters are retained where their counterparts exist.
+- Right-click a page or a parameter or error entry to copy its original Automation Help URL or open
+  it in a new tab in the current browser. The URL uses the selected language and help version.
 - Local response cache keyed by language, help version, and content path so repeated runs are fast
 
 ## Requirements
@@ -48,10 +52,10 @@ After the HTML file is generated, it creates or updates a desktop shortcut for t
 Additional arguments are forwarded to the Python script:
 
 ```powershell
-.\run_acopos_parameter_list.ps1 --lang DE --verbose
+.\run_acopos_parameter_list.ps1 --verbose
 ```
 
-This requests German help content and enables detailed diagnostic logging.
+This enables detailed diagnostic logging. Both languages are always generated.
 
 If script execution is blocked, allow it for the current session:
 
@@ -65,15 +69,14 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python generate_acopos_parameter_list.py
+python sources\generate_acopos_parameter_list.py
 ```
 
 ## Command line options
 
 | Option | Default | Description |
 |---|---|---|
-| `-o`, `--output` | `build/acopos_reference.html` (`build/acopos_reference_de.html` for German) | Path of the generated HTML file |
-| `--lang` | `EN` | Help language |
+| `-o`, `--output` | `build/acopos_reference.html` | Path of the generated bilingual HTML file |
 | `--version` | `6` | Automation Help version |
 | `--workers` | `8` | Number of parallel downloads |
 | `--delay` | `0.1` | Delay in seconds between requests |
@@ -97,7 +100,6 @@ cached responses are reused to reduce network requests and speed up generation.
 ## Output
 
 - `build/acopos_reference.html` – searchable parameter and error lists and local help in one file
-- `build/acopos_reference_de.html` – default output when `--lang DE` is selected
 - `.cache/` – cached API responses
 
 Open the HTML file directly in a current version of Microsoft Edge or Google Chrome. No server
@@ -108,6 +110,12 @@ copies in `build/acopos_help/`.
 Missing archive resources detected while browsing are logged to the browser console rather than
 displayed in the page; missing pages and other errors remain visible.
 Embedded forms, frames, and dynamically loaded resources are not supported by the offline viewer.
+On first opening, the browser language selects German or English (English is the fallback); subsequent
+choices are saved where browser storage is available. If the corresponding page or open entry is
+unavailable in the other language, the current language and page remain unchanged. The context menu
+uses the original overview when right-clicking elsewhere in a list; NC constants use the original
+constants page. Opening an original page requires internet access. Copying can be blocked by browser
+clipboard permissions; the viewer reports failures. Existing older generated files are not removed.
 
 ## Internal tests
 
@@ -142,14 +150,20 @@ are shown as signed hexadecimal numbers, for example `-1` as `-0x1`.
 
 ![quickinfo_ncconstants](/doc/quickinfo_ncconstants.png)
 
+### Context menu
+
+You can access the original URL via the context menu (right-click).
+
+![context_menu](/doc/context_menu.png)
+
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | Overview page or NC constants could not be loaded |
-| `2` | More than 5 % of the parameters are incomplete |
+| `1` | Invalid arguments, or overview page, NC constants or help tree could not be loaded for either language |
+| `2` | More than 5 % of the parameters are incomplete in at least one language |
 
 ## Notes
 
