@@ -22,6 +22,68 @@ else:
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
 class ParameterPreviewTests(unittest.TestCase):
+    def test_tab_navigation_tracks_displayed_page(self):
+        browsers = [
+            Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        ]
+        browsers = [path for path in browsers if path.is_file()]
+        if not browsers:
+            self.skipTest("Edge or Chrome is not installed")
+        help_root = "acopos_help/ncsoftware/acp10_drivefunctions/acopos_index.html"
+        help_detail = "acopos_help/ncsoftware/acp10_drivefunctions/detail.html"
+        files = {
+            "acopos_parameters.html": b"<h1>Parameters page</h1>",
+            "acopos_errors.html": b"<h1>Errors page</h1>",
+            "nc_constants.html": b"<h1>Constants page</h1>",
+            help_root: b'<h1>Help page</h1><a href="detail.html">Details</a>',
+            help_detail: b'<h1>Help details</h1><a href="../../../acopos_parameters.html">Parameters</a>',
+        }
+        with tempfile.TemporaryDirectory() as temp, sync_playwright() as playwright:
+            for lang in ("EN", "DE"):
+                output = Path(temp) / f"reference-{lang}.html"
+                output.write_text(render_offline_reference(files, lang, ["warning"]), encoding="utf-8")
+                for executable in browsers:
+                    with self.subTest(lang=lang, browser=executable.name):
+                        browser = playwright.chromium.launch(executable_path=str(executable), headless=True)
+                        try:
+                            page = browser.new_page(offline=True)
+                            page.goto(output.as_uri())
+                            frame = page.frame_locator("#viewer")
+
+                            def selected(path):
+                                page.locator(f'nav button[data-page="{path}"][aria-current="page"]').wait_for()
+                                self.assertEqual(page.locator('nav button[aria-current="page"]').count(), 1)
+
+                            selected("acopos_parameters.html")
+                            buttons = page.locator("nav button[data-page]")
+                            self.assertNotEqual(
+                                buttons.nth(0).evaluate("(button) => getComputedStyle(button).backgroundColor"),
+                                buttons.nth(1).evaluate("(button) => getComputedStyle(button).backgroundColor"),
+                            )
+                            for path, heading in (("acopos_errors.html", "Errors page"),
+                                                  ("nc_constants.html", "Constants page"),
+                                                  (help_root, "Help page")):
+                                page.locator(f'nav button[data-page="{path}"]').click()
+                                frame.get_by_role("heading", name=heading).wait_for()
+                                selected(path)
+                            frame.get_by_role("link", name="Details").click()
+                            frame.get_by_role("heading", name="Help details").wait_for()
+                            selected(help_root)
+                            frame.get_by_role("link", name="Parameters").click()
+                            frame.get_by_role("heading", name="Parameters page").wait_for()
+                            selected("acopos_parameters.html")
+                            page.go_back()
+                            frame.get_by_role("heading", name="Help details").wait_for()
+                            selected(help_root)
+                            page.goto(output.as_uri() + "#offline=" + quote("acopos_errors.html", safe=""))
+                            page.reload()
+                            frame.get_by_role("heading", name="Errors page").wait_for()
+                            selected("acopos_errors.html")
+                            self.assertIsNone(page.locator("#warnings-button").get_attribute("aria-current"))
+                        finally:
+                            browser.close()
+
     def test_acp10_manual_link_opens_external_site(self):
         browsers = [
             Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),

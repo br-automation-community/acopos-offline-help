@@ -184,6 +184,16 @@
       history[replace ? "replaceState" : "pushState"](state, "", stateURL(path, hash));
     }
 
+    function selectPage(path) {
+      const selected = path.startsWith("acopos_help/")
+        ? "acopos_help/ncsoftware/acp10_drivefunctions/acopos_index.html"
+        : path;
+      document.querySelectorAll("nav button[data-page]").forEach(button => {
+        if (button.dataset.page === selected) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      });
+    }
+
     function scrollToHash(hash) {
       if (!hash || hash.startsWith("#q=")) return;
       try {
@@ -660,6 +670,7 @@
           const url = await resource(path, path.startsWith("/") ? path : "/" + path);
           if (id !== sequence) return;
           current = { path, hash };
+          selectPage(path);
           if (!options.pop) saveState(path, hash, false);
           viewer.removeAttribute("srcdoc");
           viewer.src = url + hash;
@@ -668,6 +679,7 @@
         const [html, constants] = await Promise.all([prepare(path, hash), constantData()]);
         if (id !== sequence) return;
         current = { path, hash };
+        selectPage(path);
         if (!options.pop) saveState(path, hash, !!options.replace);
         viewer.onload = () => {
           if (id === sequence) {

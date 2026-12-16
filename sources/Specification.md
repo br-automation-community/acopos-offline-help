@@ -198,6 +198,10 @@ All values that do not originate from the HTML (title, define, IDs) are escaped 
 
 ### 6.2 Layout
 
+The parameter list, error list, NC constants and drive help are selected using tab-styled
+navigation buttons. The active button follows the displayed page, including internal links and
+browser history.
+
 ```
 Header       : title, generation date, source version, number of parameters
 Search bar   : text field (autofocus), match counter, "Clear" button
