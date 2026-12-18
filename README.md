@@ -49,6 +49,8 @@ content.
 The script creates the virtual environment `.venv` if it does not exist yet, installs the
 dependencies from `requirements.txt`, and then runs the generator from the project directory.
 After the HTML file is generated, it creates or updates a desktop shortcut for the reference.
+Warnings and errors from the run, including Python and dependency-installation output, are also
+recorded in `build/run_acopos_parameter_list.log` (appended on each run).
 Additional arguments are forwarded to the Python script:
 
 ```powershell

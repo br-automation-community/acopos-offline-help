@@ -32,7 +32,10 @@ class LauncherTests(unittest.TestCase):
             root = Path(temp)
             shutil.copy2(project / "run_acopos_parameter_list.ps1", root)
             (root / "sources").mkdir()
-            (root / "sources" / "generate_acopos_parameter_list.py").write_text("", encoding="utf-8")
+            (root / "sources" / "generate_acopos_parameter_list.py").write_text(
+                "import argparse\nparser = argparse.ArgumentParser()\n"
+                "parser.add_argument('-o', '--output')\nparser.parse_args()\n", encoding="utf-8"
+            )
             subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")], check=True)
             cases = [
                 ([], "build/acopos_reference.html"),
@@ -47,6 +50,21 @@ class LauncherTests(unittest.TestCase):
                     )
                     self.assertIn(str(root / Path(expected)), result.stdout)
                     self.assertIn("Shortcut not created", result.stdout)
+                    log = (root / "build" / "run_acopos_parameter_list.log").read_text(encoding="utf-8-sig")
+                    self.assertIn("WARNING: Shortcut not created", log)
+
+    def test_launcher_logs_startup_errors(self):
+        project = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copy2(project / "run_acopos_parameter_list.ps1", root)
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-File", str(root / "run_acopos_parameter_list.ps1")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            log = (root / "build" / "run_acopos_parameter_list.log").read_text(encoding="utf-8-sig")
+            self.assertIn("ERROR: Python script not found:", log)
 
 
 class BundleTests(unittest.TestCase):
