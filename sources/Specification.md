@@ -46,6 +46,7 @@ The `path` corresponds to the part of the UI URL after `#/<lang>/<version>/`.
 | Parameter overview    | `ncsoftware/acp10_parameter/acp10_parameter_nach_nummern.htm`  |
 | Parameter detail page | `ncsoftware/acp10_parameter/html/<name>.htm` (from overview)   |
 | NC constants          | `libraries/ncglobal/dataconst/ncconstants.html`                |
+| Missing NC constants  | `sources/repair/NcGlobal.h` |
 
 ## 3. Structure of the Source Pages
 
@@ -118,7 +119,9 @@ Columns: name, data type, value (decimal **or** hexadecimal `0x…`), descriptio
 
 ## 4. Processing Steps
 
-1. **Load constants** → dictionary of `NcConstant` values indexed by name.
+1. **Load constants** → dictionary of `NcConstant` values indexed by name. Supplement missing
+   `nc`-prefixed definitions from `sources/repair/NcGlobal.h`; retain documented metadata and leave
+   the description empty for header-only constants.
    - Integer values are converted to both decimal and hexadecimal for the constants table.
      Negative numbers use signed hexadecimal notation (for example, `-0x1`).
    - Non-numeric source values are retained and logged; their numeric representations are unavailable.
@@ -126,8 +129,12 @@ Columns: name, data type, value (decimal **or** hexadecimal `0x…`), descriptio
      For duplicate names with a different value: keep the first definition and emit a warning.
 2. **Load overview** → list of all parameters (ID, data type, define, title, detail path).
 3. **Load detail pages** (in parallel, see §7) → per parameter the field pairs + description block.
-4. **Post-processing** (see §5).
-5. **Render** the parameter and error lists and package them with the local help (see §6).
+4. **Supplement from `sources/repair/Acp10par.h`** → add definitions not present in the overview,
+   using the C comment as the description and `not documented` as the access mode. Link these
+   parameters to downloaded drive-help pages that mention their complete define name; do not infer
+   access rights from those mentions.
+5. **Post-processing** (see §5).
+6. **Render** the parameter and error lists and package them with the local help (see §6).
 
 ## 5. Post-Processing Rules
 
@@ -317,7 +324,11 @@ python sources/generate_acopos_parameter_list.py [options]
 | `HelpClient` | API and asset access, retry, rate limit, cache |
 | `NcConstant`, `ParameterRef`, `Parameter`, `ErrorEntry` | Parsed constants, overview references, parameter data, and error data |
 | `parse_constants(source)` | Parse NC constants into `NcConstant` values |
+| `parse_ncglobal_header(source)` | Parse `nc`-prefixed constants from `NcGlobal.h` |
+| `add_missing_constants(constants, additions)` | Add header constants not documented by the help |
 | `parse_overview(source)` | Parse overview into `ParameterRef` values |
+| `parse_acp10par_header(source, lang)` | Parse parameter definitions and comments from `Acp10par.h` |
+| `add_missing_parameters(parameters, additions)` | Add header parameters missing from the help overview |
 | `parse_parameter(source, ref)` | Parse parameter fields and description |
 | `parse_error_pages(help_dir)` | Parse numeric error pages from the local help tree |
 | `sanitize_and_enrich(...)` | Sanitize fragments, rewrite links, and check constant names |

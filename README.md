@@ -18,6 +18,8 @@ content.
 - Shows an NC constant's decimal value, hexadecimal value, and meaning in a hover or keyboard-focus
   preview wherever it appears in the offline content
 - Cross-links parameters and rewrites help links to the local copy
+- Links header-only parameters with undocumented access to local drive-help pages mentioning their
+  complete parameter name, without inferring access rights
 - Opens drive help links from the parameter and error lists in a new browser tab
 - Includes help pages directly linked from parameter details or the original embedded help;
   further pages linked only from those newly included targets remain online links

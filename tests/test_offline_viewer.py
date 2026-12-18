@@ -31,7 +31,7 @@ class ParameterPreviewTests(unittest.TestCase):
         ]
         if not browsers:
             self.skipTest("Edge or Chrome is not installed")
-        access_values = ["RD", "WR", "RD WR", "WR / RD", "RW", "", "RD_EXTRA"]
+        access_values = ["RD", "WR", "RD WR", "WR / RD", "RW", "", "RD_EXTRA", "not documented"]
         parameters = [
             Parameter(index, f"PARAM_{index}", "Test", "UINT" if index != 4 else "INT", access, "")
             for index, access in enumerate(access_values, 1)
@@ -47,7 +47,8 @@ class ParameterPreviewTests(unittest.TestCase):
                             page = browser.new_page(offline=True)
                             page.goto(output.as_uri())
                             for selection, expected in (("RW", [3, 4, 5]), ("RD", [1]), ("WR", [2]),
-                                                        ("", [1, 2, 3, 4, 5, 6, 7])):
+                                                        ("", [1, 2, 3, 4, 5, 6, 7, 8]),
+                                                        ("not documented", [8])):
                                 page.locator("#access").select_option(selection)
                                 self.assertEqual(page.locator(".param:not(.hidden)").evaluate_all(
                                     "(rows) => rows.map(row => Number(row.dataset.id))"), expected)
@@ -55,7 +56,7 @@ class ParameterPreviewTests(unittest.TestCase):
                                                  f"{len(expected)} / {len(parameters)}")
                             self.assertEqual(page.locator("#access option").all_text_contents(),
                                              ["Alle Zugriffsarten" if language == "de" else "All access",
-                                              "RD only", "WR only", "RW"])
+                                              "RD only", "WR only", "RW", "not documented"])
                             page.locator("#access").select_option("RW")
                             page.locator("#type").select_option("INT")
                             self.assertEqual(page.locator(".param:not(.hidden)").count(), 1)

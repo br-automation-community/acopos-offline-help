@@ -32,6 +32,8 @@ ACP10_MANUAL_PREFIX = "ncsoftware/acp10/"
 ACP10_MANUAL_INDEX = "motion/reference_manual/acp10_index.html"
 LOCAL_HELP_PREFIXES = ("ncsoftware/acp10_drivefunctions/", "ncsoftware/acp10_errortext/")
 HELP_ROOT_PATHS = ("ncsoftware/acp10_drivefunctions/acopos_index.html", "ncsoftware/acp10_errortext/index.htm")
+ACP10PAR_HEADER = Path(__file__).with_name("repair") / "Acp10par.h"
+NCGLOBAL_HEADER = Path(__file__).with_name("repair") / "NcGlobal.h"
 ALLOWED_TAGS = {"p", "br", "b", "strong", "i", "em", "u", "sub", "sup", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "span", "div", "code", "pre", "h2", "h3", "h4", "img"}
 ALLOWED_ATTRS = {"href", "title", "class", "colspan", "rowspan", "src", "alt"}
 FIELD_LABELS = re.compile(r"\s*:\s*$")
@@ -342,6 +344,46 @@ def parse_constants(source: str) -> dict[str, NcConstant]:
     return constants
 
 
+def parse_ncglobal_header(source: str) -> dict[str, NcConstant]:
+    """Parse object-like NC constants from NcGlobal.h."""
+    constants: dict[str, NcConstant] = {}
+    pattern = re.compile(
+        r"^\s*#define\s+(?P<name>nc[A-Za-z0-9_]*)\s+(?P<value>.*?)\s*$",
+        re.MULTILINE,
+    )
+    for match in pattern.finditer(source):
+        raw_value = re.sub(r"\s*/\*.*?\*/\s*$", "", match["value"]).strip()
+        numeric_value = raw_value
+        if numeric_value.startswith("(") and numeric_value.endswith(")"):
+            numeric_value = numeric_value[1:-1].strip()
+        number_match = re.fullmatch(
+            r"(?P<number>[+-]?(?:0[xX][0-9a-fA-F]+|\d+))(?P<suffix>[uUlL]*)",
+            numeric_value,
+        )
+        if number_match:
+            number = number_match["number"]
+            decimal = int(number, 16 if number.lstrip("+-").lower().startswith("0x") else 10)
+        else:
+            decimal = None
+            LOG.warning("NC constant %s has a non-numeric value in NcGlobal.h: %s", match["name"], raw_value)
+        constants[match["name"]] = NcConstant(match["name"], "", raw_value, decimal, "")
+    return constants
+
+
+def add_missing_constants(
+    constants: dict[str, NcConstant], additions: dict[str, NcConstant]
+) -> dict[str, NcConstant]:
+    """Supplement documented NC constants without replacing their metadata."""
+    added = 0
+    for name, constant in additions.items():
+        if name not in constants:
+            constants[name] = constant
+            added += 1
+    if added:
+        LOG.info("Added %d missing NC constants from NcGlobal.h", added)
+    return constants
+
+
 def parse_overview(source: str) -> list[ParameterRef]:
     """Parse parameter identifiers and detail-page paths from an overview.
 
@@ -367,6 +409,105 @@ def parse_overview(source: str) -> list[ParameterRef]:
             LOG.warning("Overview row not recognized: %s", raw)
             result.append(ParameterRef(-1, "", "", raw, path))
     return result
+
+
+def parse_acp10par_header(source: str, lang: str) -> list[Parameter]:
+    """Parse parameter definitions and descriptions from Acp10par.h."""
+    german = lang.upper() == "DE"
+    access_label = "Zugriff" if german else "Access"
+    datatype_label = "Datentyp" if german else "Data type"
+    result = []
+    pattern = re.compile(
+        r"^\s*#define\s+ACP10PAR_(?P<define>\w+)\s+(?P<id>\d+)\s*/\*\s*(?P<comment>.*?)\s*\*/",
+        re.MULTILINE,
+    )
+    for match in pattern.finditer(source):
+        comment = match["comment"].strip()
+        comment_match = re.match(r"\((?P<type>[^()]*)\)\s*(?P<description>.*)", comment)
+        datatype = ""
+        description = comment
+        if comment_match:
+            type_hint = comment_match["type"].strip()
+            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", type_hint):
+                datatype = type_hint
+            description = comment_match["description"].strip()
+        escaped_description = html_lib.escape(description)
+        fields = {
+            "Define": f"<p>{html_lib.escape(match['define'])}</p>",
+            access_label: "<p>not documented</p>",
+            datatype_label: f"<p>{html_lib.escape(datatype)}</p>",
+        }
+        result.append(Parameter(
+            id=int(match["id"]),
+            define=match["define"],
+            title=description,
+            datatype=datatype,
+            access="not documented",
+            source_path="",
+            fields=fields,
+            description_html=f"<p>{escaped_description}</p>" if description else "",
+        ))
+    return result
+
+
+def add_missing_parameters(parameters: list[Parameter], additions: list[Parameter]) -> list[Parameter]:
+    """Add header parameters not already represented by ID or define."""
+    by_id = {parameter.id: parameter for parameter in parameters}
+    by_define = {parameter.define.casefold(): parameter for parameter in parameters}
+    added = []
+    for parameter in additions:
+        existing_id = by_id.get(parameter.id)
+        existing_define = by_define.get(parameter.define.casefold())
+        if existing_id and existing_id.define.casefold() == parameter.define.casefold():
+            continue
+        if existing_id or existing_define:
+            existing = existing_id or existing_define
+            LOG.warning(
+                "Header parameter %s (ID %d) conflicts with listed parameter %s (ID %d)",
+                parameter.define, parameter.id, existing.define, existing.id,
+            )
+            continue
+        parameters.append(parameter)
+        by_id[parameter.id] = parameter
+        by_define[parameter.define.casefold()] = parameter
+        added.append(parameter)
+    if added:
+        LOG.info("Added %d missing parameters from Acp10par.h", len(added))
+    return parameters
+
+
+def add_drive_help_links(parameters: list[Parameter], help_dir: Path, lang: str) -> None:
+    """Link undocumented parameters to local drive-help pages mentioning their names."""
+    undocumented = {parameter.define: parameter for parameter in parameters if parameter.access == "not documented"}
+    if not undocumented:
+        return
+    drive_dir = help_dir / "ncsoftware" / "acp10_drivefunctions"
+    if not drive_dir.is_dir():
+        LOG.warning("Drive help directory not found: %s", drive_dir)
+        return
+    matches: dict[str, list[tuple[str, str]]] = {}
+    for page in sorted(drive_dir.rglob("*.html")):
+        soup = BeautifulSoup(page.read_text(encoding="utf-8"), "lxml")
+        for node in soup.select("script, style, nav"):
+            node.decompose()
+        names = set(re.findall(r"[A-Za-z0-9_]+", soup.get_text(" ", strip=True))) & undocumented.keys()
+        if not names:
+            continue
+        heading = soup.find("h1")
+        title = text_of(heading) if heading else page.stem
+        path = page.relative_to(help_dir).as_posix()
+        for name in names:
+            matches.setdefault(name, []).append((path, title))
+    label = "Antriebshilfe" if lang.upper() == "DE" else "Drive help"
+    for name, pages in matches.items():
+        links = []
+        for path, title in pages:
+            href = quote("acopos_help/" + path, safe="/")
+            context = path.removeprefix("ncsoftware/acp10_drivefunctions/")
+            links.append(f'<li><a href="{html_lib.escape(href, quote=True)}">{html_lib.escape(title)} '
+                         f'({html_lib.escape(context)})</a></li>')
+        undocumented[name].fields[label] = "<ul>" + "".join(links) + "</ul>"
+    LOG.info("%s: linked %d undocumented parameters to drive help", lang, len(matches))
 
 
 def parse_parameter(source: str, ref: ParameterRef) -> Parameter:
@@ -804,10 +945,10 @@ def render_html(parameters: list[Parameter], lang: str, version: str, constants:
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     # Keep CSS and search behavior inline so the output works without a web server.
     css = """*{box-sizing:border-box}body{margin:0;background:#f4f1ea;color:#202a2e;font:16px Georgia,serif}header,main{max-width:1100px;margin:auto;padding:28px 20px}header{border-bottom:3px solid #d96c3b}h1{margin:0 0 8px;font:700 2rem 'Trebuchet MS',sans-serif}small{color:#536269}.tools{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0;position:sticky;top:0;background:#f4f1ea;padding:12px 0;z-index:2}input,select,button{font:inherit;padding:10px;border:1px solid #9da8a8;background:#fff}input{flex:1;min-width:220px}button{cursor:pointer;background:#d96c3b;color:white;border-color:#d96c3b}.param{background:white;border:1px solid #cad1cf;margin:8px 0}.param summary{cursor:pointer;padding:12px;font-family:'Trebuchet MS',sans-serif;font-weight:bold}.details{padding:0 14px 16px}.details table{border-collapse:collapse;width:100%;margin:8px 0}.details th,.details td{border-bottom:1px solid #e1e5e3;padding:7px;text-align:left;vertical-align:top}.details th{width:190px;color:#536269}.missing{color:#b44724;font-style:italic}.hidden{display:none}@media(max-width:600px){body{font-size:15px}header,main{padding:20px 12px}.tools>*{width:100%}.details th{width:35%}}"""
-    js = """(() => { const input=document.querySelector('#search'), count=document.querySelector('#count'), clear=document.querySelector('#clear'), type=document.querySelector('#type'), access=document.querySelector('#access'), items=[...document.querySelectorAll('.param')]; const run=()=>{const raw=input.value.trim().toLowerCase(), terms=raw.split(/\\s+/).filter(Boolean), exact=/^\\d+$/.test(raw), filtered=items.filter(x=>{const data=x.dataset, modes=data.access.split(/[^A-Za-z0-9_]+/), rd=modes.includes('RD')||modes.includes('RW'), wr=modes.includes('WR')||modes.includes('RW'), words=terms.every(t=>{let key='search', value=data.search;if(t.includes(':')){const p=t.indexOf(':');key={define:'define',id:'id',type:'datatype'}[t.slice(0,p)]||key;value=data[key]||'';t=t.slice(p+1)}return value.includes(t)});return words&&(!type.value||data.datatype===type.value)&&(!access.value||(access.value==='RW'?rd&&wr:access.value==='RD'?rd&&!wr:wr&&!rd))});items.forEach(x=>x.classList.toggle('hidden',!filtered.includes(x)));filtered.sort((a,b)=>exact&&a.dataset.id===raw?-1:b.dataset.id===raw?1:0).forEach(x=>x.parentNode.appendChild(x));count.textContent=`${filtered.length} / ${items.length}`;history.replaceState(null,'',raw?'#q='+encodeURIComponent(input.value):location.pathname)};let timer;input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(run,150)});[type,access].forEach(x=>x.addEventListener('change',run));clear.onclick=()=>{input.value='';run();input.focus()};document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==input){e.preventDefault();input.focus()}if(e.key==='Escape'){input.value='';run()}});if(location.hash.startsWith('#q='))input.value=decodeURIComponent(location.hash.slice(3));run();})();"""
+    js = """(() => { const input=document.querySelector('#search'), count=document.querySelector('#count'), clear=document.querySelector('#clear'), type=document.querySelector('#type'), access=document.querySelector('#access'), items=[...document.querySelectorAll('.param')]; const run=()=>{const raw=input.value.trim().toLowerCase(), terms=raw.split(/\\s+/).filter(Boolean), exact=/^\\d+$/.test(raw), filtered=items.filter(x=>{const data=x.dataset, modes=data.access.split(/[^A-Za-z0-9_]+/), rd=modes.includes('RD')||modes.includes('RW'), wr=modes.includes('WR')||modes.includes('RW'), words=terms.every(t=>{let key='search', value=data.search;if(t.includes(':')){const p=t.indexOf(':');key={define:'define',id:'id',type:'datatype'}[t.slice(0,p)]||key;value=data[key]||'';t=t.slice(p+1)}return value.includes(t)});return words&&(!type.value||data.datatype===type.value)&&(!access.value||(access.value==='not documented'?data.access==='not documented':access.value==='RW'?rd&&wr:access.value==='RD'?rd&&!wr:wr&&!rd))});items.forEach(x=>x.classList.toggle('hidden',!filtered.includes(x)));filtered.sort((a,b)=>exact&&a.dataset.id===raw?-1:b.dataset.id===raw?1:0).forEach(x=>x.parentNode.appendChild(x));count.textContent=`${filtered.length} / ${items.length}`;history.replaceState(null,'',raw?'#q='+encodeURIComponent(input.value):location.pathname)};let timer;input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(run,150)});[type,access].forEach(x=>x.addEventListener('change',run));clear.onclick=()=>{input.value='';run();input.focus()};document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==input){e.preventDefault();input.focus()}if(e.key==='Escape'){input.value='';run()}});if(location.hash.startsWith('#q='))input.value=decodeURIComponent(location.hash.slice(3));run();})();"""
     types = sorted({p.datatype for p in parameters if p.datatype})
     type_options = f'<option value="">{"Alle Datentypen" if german else "All data types"}</option>' + ''.join(f'<option>{html_lib.escape(x)}</option>' for x in types)
-    access_options = f'<option value="">{"Alle Zugriffsarten" if german else "All access"}</option><option value="RD">RD only</option><option value="WR">WR only</option><option>RW</option>'
+    access_options = f'<option value="">{"Alle Zugriffsarten" if german else "All access"}</option><option value="RD">RD only</option><option value="WR">WR only</option><option>RW</option><option value="not documented">not documented</option>'
     lang_attr = html_lib.escape(lang.lower(), quote=True)
     title = "ACOPOS Parameterliste" if german else "ACOPOS Parameters"
     heading = "ACOPOS Parameterliste" if german else "ACOPOS Parameter List"
@@ -1058,6 +1199,8 @@ def generate_language(args: argparse.Namespace, lang: str) -> tuple[dict[str, by
     with tempfile.TemporaryDirectory(prefix="acopos-help-") as temp_dir:
         issues: list[str] = []
         constants = parse_constants(client.get("libraries/ncglobal/dataconst/ncconstants.html"))
+        header_constants = parse_ncglobal_header(NCGLOBAL_HEADER.read_text(encoding="utf-8-sig"))
+        constants = add_missing_constants(constants, header_constants)
         refs = parse_overview(client.get("ncsoftware/acp10_parameter/acp10_parameter_nach_nummern.htm"))
         refs = refs[:args.limit] if args.limit else refs
         param_ids = {Path(ref.source_path).name: ref.id for ref in refs}
@@ -1075,6 +1218,9 @@ def generate_language(args: argparse.Namespace, lang: str) -> tuple[dict[str, by
                     issues.append(f"Parameter details missing: {ref.id}")
                     parameter = Parameter(ref.id, ref.define, ref.title, ref.datatype, "", ref.source_path, missing=True)
                 parameters.append(parameter)
+        if ACP10PAR_HEADER.is_file():
+            header_parameters = parse_acp10par_header(ACP10PAR_HEADER.read_text(encoding="utf-8-sig"), lang)
+            parameters = add_missing_parameters(parameters, header_parameters)
         extra_paths = parameter_help_paths(parameters, param_ids)
         help_dir = download_help_tree(client, Path(temp_dir) / "acopos_help", issues, extra_paths)
         downloaded_extra = {path for path in extra_paths if (help_dir / path).is_file()}
@@ -1089,6 +1235,7 @@ def generate_language(args: argparse.Namespace, lang: str) -> tuple[dict[str, by
                 parameter = Parameter(parameter.id, parameter.define, parameter.title, parameter.datatype, "", parameter.source_path, missing=True)
                 parameters[index] = parameter
             parameter.search_text = " ".join([parameter.define, parameter.title, parameter.datatype, parameter.access, *(plain_html_text(value) for value in parameter.fields.values()), plain_html_text(parameter.description_html)])
+        add_drive_help_links(parameters, help_dir, lang)
         parameters.sort(key=lambda item: item.id)
         missing = sum(p.missing for p in parameters)
         errors = parse_error_pages(help_dir)

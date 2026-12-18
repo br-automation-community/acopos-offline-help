@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sources"))
 import generate_acopos_parameter_list as generator
 from generate_acopos_parameter_list import (
     HELP_ROOT_PATHS, HelpClient, NcConstant, Parameter, download_help_tree, localize_parameter_images, parameter_help_paths,
-    parse_constants, parse_error_pages, render_constants, render_errors, render_html, rewrite_help_parameter_links,
+    add_missing_constants, add_missing_parameters, parse_acp10par_header, parse_constants, parse_error_pages,
+    parse_ncglobal_header, render_constants, render_errors, render_html, rewrite_help_parameter_links,
     sanitize_and_enrich,
 )
 from offline_bundle import build_archive, render_offline_reference
@@ -68,6 +69,59 @@ class LauncherTests(unittest.TestCase):
 
 
 class BundleTests(unittest.TestCase):
+    def test_undocumented_parameters_link_to_matching_drive_help(self):
+        parameters = [
+            Parameter(1, "TEST", "Test", "UINT", "not documented", ""),
+            Parameter(2, "TEST_LONG", "Long", "UINT", "not documented", ""),
+            Parameter(3, "OTHER", "Other", "UINT", "RD", ""),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            help_dir = Path(temp)
+            drive_dir = help_dir / "ncsoftware" / "acp10_drivefunctions"
+            drive_dir.mkdir(parents=True)
+            (drive_dir / "first.html").write_text(
+                '<h1>Test &amp; details</h1><p>TEST TEST TEST_LONGER OTHER</p>'
+                '<script>TEST_LONG</script><p title="TEST_LONG">text</p>', encoding="utf-8"
+            )
+            (drive_dir / "second.html").write_text("<h1>Another page</h1><p>TEST</p>", encoding="utf-8")
+            generator.add_drive_help_links(parameters, help_dir, "DE")
+            row = BeautifulSoup(render_html(parameters, "DE", "6"), "lxml").select_one("#param-1")
+            links = row.select("a")
+            self.assertEqual(len(links), 2)
+            self.assertEqual(links[0]["href"], "acopos_help/ncsoftware/acp10_drivefunctions/first.html")
+            self.assertIn("Test & details", links[0].get_text())
+            self.assertEqual(parameters[0].access, "not documented")
+            self.assertNotIn("Antriebshilfe", parameters[1].fields)
+            self.assertNotIn("Antriebshilfe", parameters[2].fields)
+            generator.add_drive_help_links(parameters, help_dir, "DE")
+            self.assertEqual(len(BeautifulSoup(parameters[0].fields["Antriebshilfe"], "lxml").select("a")), 2)
+
+    def test_acp10par_header_additions_use_comment_description_and_read_only_access(self):
+        source = """
+#define ACP10PAR_EXISTING 10 /* (REAL) Existing parameter */
+#define ACP10PAR_NEW 20 /* (UDINT) Status: Ready & running */
+#define ACP10PAR_COMPLEX 30 /* (INPUT_A, INPUT_B) Combined input */
+"""
+        parsed = parse_acp10par_header(source, "EN")
+        existing = Parameter(10, "EXISTING", "Existing", "REAL", "RW", "existing.htm")
+        parameters = add_missing_parameters([existing], parsed)
+
+        self.assertEqual([(parameter.id, parameter.define) for parameter in parameters],
+                         [(10, "EXISTING"), (20, "NEW"), (30, "COMPLEX")])
+        added = parameters[1]
+        self.assertEqual((added.datatype, added.access, added.title),
+                         ("UDINT", "not documented", "Status: Ready & running"))
+        self.assertIn("<p>Status: Ready &amp; running</p>", added.description_html)
+        self.assertEqual(parameters[2].datatype, "")
+        self.assertEqual(parameters[2].description_html, "<p>Combined input</p>")
+        row = BeautifulSoup(render_html([added], "EN", "6"), "lxml").select_one("#param-20")
+        self.assertEqual(row["data-access"], "not documented")
+        self.assertIn("Status: Ready &amp; running", str(row))
+        with self.assertLogs(generator.LOG, level="WARNING"):
+            self.assertEqual(len(add_missing_parameters(
+                [existing], [Parameter(10, "OTHER", "Other", "UINT", "RD", "")]
+            )), 1)
+
     def test_bilingual_generator_fatal_failure_preserves_existing_output(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "reference.html"
@@ -336,6 +390,29 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(rows["ncOTHER"][2:4], ["—", "—"])
         self.assertIn("Source value: ?", rows["ncOTHER"][4])
         self.assertEqual(soup.select_one("tr.constant[data-search*='a & b'] td").get_text(), "ncHEX")
+
+    def test_ncglobal_header_supplements_only_missing_nc_constants(self):
+        source = """
+#define OTHER_CONSTANT 42U
+#define ncHEADER_VALUE 258U
+#define ncMAINPROG (-1)
+#define ncFUNCTION(x) (x)
+"""
+        parsed = parse_ncglobal_header(source)
+        self.assertEqual(set(parsed), {"ncHEADER_VALUE", "ncMAINPROG"})
+        self.assertEqual(parsed["ncHEADER_VALUE"].decimal, 258)
+        self.assertEqual(parsed["ncMAINPROG"].decimal, -1)
+        self.assertEqual(parsed["ncHEADER_VALUE"].description, "")
+
+        documented = NcConstant("ncHEADER_VALUE", "UINT", "0x0102", 258, "Documented")
+        constants = add_missing_constants({"ncHEADER_VALUE": documented}, parsed)
+        self.assertEqual(constants["ncHEADER_VALUE"].description, "Documented")
+        self.assertEqual(constants["ncMAINPROG"].description, "")
+        rows = {
+            row.select_one("td").get_text(): [cell.get_text() for cell in row.select("td")]
+            for row in BeautifulSoup(render_constants(constants, "EN", "6"), "lxml").select("tr.constant")
+        }
+        self.assertEqual(rows["ncMAINPROG"], ["ncMAINPROG", "", "-1", "-0x1", ""])
 
     def test_constants_button_position_and_localization(self):
         for lang, expected in (("EN", "NC constants"), ("DE", "NC-Konstanten")):
