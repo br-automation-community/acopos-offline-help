@@ -1,6 +1,6 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0) [![Made For B&R](https://github.com/hilch/BandR-badges/blob/main/Made-For-BrAutomation.svg)](https://www.br-automation.com)
 
-# ACOPOS Parameter List
+# ACOPOS Offline Help Builder
 
 Builds an offline ACOPOS reference from the B&R Automation Help: one self-contained HTML file
 containing searchable parameter and error lists and local copies of the "ACOPOS drive functions"
