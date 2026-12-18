@@ -220,9 +220,12 @@ Missing source paths and clipboard errors are reported. Opening original pages r
 ```
 Header       : title, generation date, source version, number of parameters
 Search bar   : text field (autofocus), match counter, "Clear" button
-Filters      : data type (select), access RD/WR/RW (select)
+Filters      : data type (select), access RD only/WR only/RW (select)
 Result list  : one row per parameter, expandable
 ```
+
+The access filter selects parameters with only `RD`, only `WR`, or both access modes for `RW`.
+An `RW` access value also represents both modes.
 
 When their downloads succeed, the two entry points
 `ncsoftware/acp10_drivefunctions/acopos_index.html` and

@@ -22,6 +22,47 @@ else:
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
 class ParameterPreviewTests(unittest.TestCase):
+    def test_parameter_access_filters(self):
+        browsers = [
+            path for path in (
+                Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+                Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            ) if path.is_file()
+        ]
+        if not browsers:
+            self.skipTest("Edge or Chrome is not installed")
+        access_values = ["RD", "WR", "RD WR", "WR / RD", "RW", "", "RD_EXTRA"]
+        parameters = [
+            Parameter(index, f"PARAM_{index}", "Test", "UINT" if index != 4 else "INT", access, "")
+            for index, access in enumerate(access_values, 1)
+        ]
+        with tempfile.TemporaryDirectory() as temp, sync_playwright() as playwright:
+            for language in ("en", "de"):
+                output = Path(temp) / f"parameters-{language}.html"
+                output.write_text(render_html(parameters, language, "6"), encoding="utf-8")
+                for executable in browsers:
+                    with self.subTest(language=language, browser=executable.name):
+                        browser = playwright.chromium.launch(executable_path=str(executable), headless=True)
+                        try:
+                            page = browser.new_page(offline=True)
+                            page.goto(output.as_uri())
+                            for selection, expected in (("RW", [3, 4, 5]), ("RD", [1]), ("WR", [2]),
+                                                        ("", [1, 2, 3, 4, 5, 6, 7])):
+                                page.locator("#access").select_option(selection)
+                                self.assertEqual(page.locator(".param:not(.hidden)").evaluate_all(
+                                    "(rows) => rows.map(row => Number(row.dataset.id))"), expected)
+                                self.assertEqual(page.locator("#count").inner_text(),
+                                                 f"{len(expected)} / {len(parameters)}")
+                            self.assertEqual(page.locator("#access option").all_text_contents(),
+                                             ["Alle Zugriffsarten" if language == "de" else "All access",
+                                              "RD only", "WR only", "RW"])
+                            page.locator("#access").select_option("RW")
+                            page.locator("#type").select_option("INT")
+                            self.assertEqual(page.locator(".param:not(.hidden)").count(), 1)
+                            self.assertEqual(page.locator(".param:not(.hidden)").get_attribute("data-id"), "4")
+                        finally:
+                            browser.close()
+
     def test_bilingual_switch_and_original_context_menu(self):
         browsers = [
             path for path in (
@@ -74,6 +115,7 @@ class ParameterPreviewTests(unittest.TestCase):
                           window.open = (url, target, features) => { window.openedURL = [url, target, features]; };
                         }""")
                         frame.locator("#search").fill("Alpha")
+                        frame.locator("#access").select_option("RW")
                         frame.locator("h1").click(button="right")
                         page.locator("#copy-original").click()
                         self.assertEqual(page.evaluate("window.copiedURL"),
@@ -89,6 +131,8 @@ class ParameterPreviewTests(unittest.TestCase):
                         frame.locator('html[lang="de"] #param-334').wait_for()
                         self.assertIn("Hilfeseite konnte nicht geladen werden", page.locator("#warnings-dialog li").text_content())
                         self.assertEqual(frame.locator("#search").input_value(), "Alpha")
+                        self.assertEqual(frame.locator("#access").input_value(), "RW")
+                        self.assertTrue(frame.locator("#param-334").is_visible())
                         self.assertTrue(frame.locator("#param-334").evaluate("(row) => row.open"))
                         frame.locator("#param-334 summary").click(button="right")
                         page.locator("#open-original").click()
